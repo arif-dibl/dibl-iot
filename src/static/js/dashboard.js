@@ -1,6 +1,22 @@
+const recentToggles = {};
+const clearedAssets = new Set();
+// Load collapsed state from localStorage so it survives page reloads
+let initialCollapsed = [];
+try {
+    const stored = localStorage.getItem('collapsedTimerGroups');
+    if (stored) initialCollapsed = JSON.parse(stored);
+} catch (e) { console.error('Failed to parse collapsed groups', e); }
+const collapsedDeviceGroups = new Set(initialCollapsed);
+
+function saveCollapsedState() {
+    try {
+        localStorage.setItem('collapsedTimerGroups', JSON.stringify(Array.from(collapsedDeviceGroups)));
+    } catch (e) { console.error('Failed to save collapsed groups', e); }
+}
+
 async function loadDashboard() {
     try {
-        const res = await fetch(`/api/user/assets?t=${Date.now()}`);
+        const res = await fetch(`${APP_PREFIX}/api/user/assets?t=${Date.now()}`);
         const data = await res.json();
         const assets = Array.isArray(data) ? data : (data.assets || []);
 
@@ -25,21 +41,71 @@ async function loadDashboard() {
 
         let totalRules = 0;
         assets.forEach(a => {
-            const storedRules = localStorage.getItem(`rules_${a.id}`);
-            if (storedRules) {
-                try {
-                    totalRules += JSON.parse(storedRules).length;
-                } catch (e) { }
+            const ruleTargets = a.attributes?.RuleTargets;
+            if (ruleTargets && typeof ruleTargets === 'object') {
+                // Count only real rule keys, skip metadata keys starting with '_'
+                totalRules += Object.keys(ruleTargets).filter(k => !k.startsWith('_')).length;
             }
         });
         document.getElementById('activeRules').textContent = totalRules;
 
         loadSwitches(assets);
         loadWidgets(assets);
-        keepAlive(assets);
+        // handleOfflineClearing(assets); // Disabled: Keep last known values and timestamp when offline
 
     } catch (e) {
         console.error('Failed to load dashboard:', e);
+    }
+}
+
+async function handleOfflineClearing(assets) {
+    for (const asset of assets) {
+        const status = getAssetStatus(asset.lastActivityTimestamp);
+        if (status.isOffline) {
+            if (!clearedAssets.has(asset.id)) {
+                await autoClearSensors(asset);
+                clearedAssets.add(asset.id);
+            }
+        } else {
+            // Back online, allow clearing again next time it goes offline
+            clearedAssets.delete(asset.id);
+        }
+    }
+}
+
+async function autoClearSensors(asset) {
+    const sensorAttrs = ['EnvData', 'MoistureData', 'NPKData'];
+    for (const attrName of sensorAttrs) {
+        let val = asset.attributes?.[attrName];
+        if (!val) continue;
+
+        if (typeof val === 'string') {
+            try { val = JSON.parse(val); } catch (e) { continue; }
+        }
+
+        if (typeof val === 'object' && val !== null) {
+            const cleared = {};
+            let hasData = false;
+            for (const k in val) {
+                if (val[k] !== null && val[k] !== '--' && val[k] !== '') {
+                    hasData = true;
+                }
+                cleared[k] = '--';
+            }
+
+            if (hasData) {
+                console.log(`[Dashboard] Auto-clearing ${attrName} for offline asset ${asset.id}`);
+                try {
+                    await fetch(`${APP_PREFIX}/api/asset/${asset.id}/attribute/${attrName}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ value: cleared })
+                    });
+                } catch (e) {
+                    console.error(`[Dashboard] Failed to auto-clear ${attrName}:`, e);
+                }
+            }
+        }
     }
 }
 
@@ -51,9 +117,24 @@ async function loadSwitches(assets) {
 
     for (const asset of assets) {
         const relayData = asset.attributes?.RelayData;
+        const valveState = asset.attributes?.ValveState;
+        const customNames = asset.attributes?.CustomNames;
+        let parsedCustomNames = {};
+        if (customNames) {
+            if (typeof customNames === 'string') {
+                try { parsedCustomNames = JSON.parse(customNames); } catch(e) {}
+            } else if (typeof customNames === 'object') {
+                parsedCustomNames = customNames;
+            }
+        }
+
         if (relayData && typeof relayData === 'object') {
             const status = getAssetStatus(asset.lastActivityTimestamp);
-            html += renderSwitchCard(asset.name, asset.id, relayData, status.isOffline);
+            html += renderSwitchCard(asset.name, asset.id, relayData, status.isOffline, parsedCustomNames);
+        }
+        if (valveState !== undefined) {
+            const status = getAssetStatus(asset.lastActivityTimestamp);
+            html += renderValveCard(asset.name, asset.id, valveState, status.isOffline, parsedCustomNames);
         }
     }
 
@@ -64,13 +145,15 @@ async function loadSwitches(assets) {
     }
 }
 
-function renderSwitchCard(assetName, assetId, relayData, isIdle = false) {
+function renderSwitchCard(assetName, assetId, relayData, isIdle = false, customNames = {}) {
     const keys = Object.keys(relayData).sort();
     let switchesHtml = '<div class="switch-grid">';
 
     keys.forEach(k => {
-        const boolVal = toBool(relayData[k]);
-        const storedName = localStorage.getItem(`switch_name_${assetId}_${k}`) || getFriendlyLabel(k);
+        const toggleKey = `${assetId}_${k}`;
+        const isRecent = recentToggles[toggleKey] && (Date.now() - recentToggles[toggleKey] < 5000);
+        const boolVal = isRecent ? recentToggles[`${toggleKey}_val`] : toBool(relayData[k]);
+        const storedName = customNames[k] || localStorage.getItem(`switch_name_${assetId}_${k}`) || getFriendlyLabel(k);
         const safeAssetId = assetId.replace(/'/g, "\\'");
         const safeKey = k.replace(/'/g, "\\'");
 
@@ -93,17 +176,41 @@ function renderSwitchCard(assetName, assetId, relayData, isIdle = false) {
     switchesHtml += '</div>';
 
     return `
-        <div class="widget-card" style="width:100%;">
-             <div class="widget-card-header" style="font-size:1rem; border-bottom:1px solid #f0f0f0; margin-bottom:1rem; padding-bottom:0.5rem;">${assetName}</div>
-            ${switchesHtml}
+        <div class="switch-card-wrapper" data-asset-id="${assetId}">
+            <div class="switch-loading-layer"></div>
+            <div class="widget-card" style="width:100%;">
+                 <div class="widget-card-header" style="font-size:1rem; border-bottom:1px solid #f0f0f0; margin-bottom:1rem; padding-bottom:0.5rem;">${assetName}</div>
+                ${switchesHtml}
+            </div>
         </div>
     `;
 }
 
 async function toggleSwitch(assetId, key, newValue) {
     console.log(`[Dashboard] Toggling switch: ${assetId} / ${key} -> ${newValue}`);
+
+    // Frosted-overlay lock: prevent spamming
+    const wrapper = document.querySelector(`.switch-card-wrapper[data-asset-id="${assetId}"]`);
+    if (wrapper) {
+        if (wrapper.classList.contains('locked')) {
+            // Card is still locked, revert the checkbox and bail out
+            const cb = wrapper.querySelector(`input[onchange*="'${key}'"]`);
+            if (cb) cb.checked = !newValue;
+            return;
+        }
+        // Lock the card and (re)start the overlay animation
+        wrapper.classList.add('locked');
+        const layer = wrapper.querySelector('.switch-loading-layer');
+        if (layer) {
+            layer.style.animation = 'none';
+            void layer.offsetWidth;          // force reflow
+            layer.style.animation = '';
+        }
+        setTimeout(() => { wrapper.classList.remove('locked'); }, 1500);
+    }
+
     try {
-        const res = await fetch(`/api/asset/${assetId}`);
+        const res = await fetch(`${APP_PREFIX}/api/asset/${assetId}`);
         if (!res.ok) throw new Error(`Failed to fetch asset: ${res.status}`);
 
         const asset = await res.json();
@@ -120,9 +227,15 @@ async function toggleSwitch(assetId, key, newValue) {
 
         relayData[key] = newValue;
 
+        // UI cooldown: prevent poll from reverting this toggle for 5s
+        const toggleKey = `${assetId}_${key}`;
+        recentToggles[toggleKey] = Date.now();
+        recentToggles[`${toggleKey}_val`] = newValue;
+        setTimeout(() => { delete recentToggles[toggleKey]; delete recentToggles[`${toggleKey}_val`]; }, 5000);
+
         console.log('[Dashboard] Sending updated RelayData:', relayData);
 
-        const updateRes = await fetch(`/api/asset/${assetId}/attribute/RelayData`, {
+        const updateRes = await fetch(`${APP_PREFIX}/api/asset/${assetId}/attribute/RelayData`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ value: relayData })
@@ -137,13 +250,131 @@ async function toggleSwitch(assetId, key, newValue) {
     }
 }
 
-function renameSwitch(assetId, key) {
-    const currentName = localStorage.getItem(`switch_name_${assetId}_${key}`) || getFriendlyLabel(key);
+async function renameSwitch(assetId, key) {
+    let currentName = localStorage.getItem(`switch_name_${assetId}_${key}`) || getFriendlyLabel(key);
+    
+    // Check if CustomNames has it
+    try {
+        const res = await fetch(`${APP_PREFIX}/api/asset/${assetId}`);
+        if (res.ok) {
+            const asset = await res.json();
+            let cNames = asset.attributes?.CustomNames;
+            if (typeof cNames === 'string') {
+                try { cNames = JSON.parse(cNames); } catch(e) { cNames = {}; }
+            }
+            if (cNames && typeof cNames === 'object' && cNames[key]) {
+                currentName = cNames[key];
+            }
+        }
+    } catch(e) {}
+
     const newName = prompt('Enter new name for this switch:', currentName);
     if (newName && newName.trim()) {
-        localStorage.setItem(`switch_name_${assetId}_${key}`, newName.trim());
+        const finalName = newName.trim();
+        localStorage.setItem(`switch_name_${assetId}_${key}`, finalName);
+        
+        try {
+            const res = await fetch(`${APP_PREFIX}/api/asset/${assetId}`);
+            if (res.ok) {
+                const asset = await res.json();
+                let customNames = asset.attributes?.CustomNames;
+                
+                // If CustomNames attribute exists, update it on the server
+                if (customNames !== undefined) {
+                    if (typeof customNames === 'string') {
+                        try { customNames = JSON.parse(customNames); } catch(e) { customNames = {}; }
+                    }
+                    if (typeof customNames !== 'object' || customNames === null) customNames = {};
+                    
+                    customNames[key] = finalName;
+                    
+                    await fetch(`${APP_PREFIX}/api/asset/${assetId}/attribute/CustomNames`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ value: customNames })
+                    });
+                }
+            }
+        } catch(e) {
+            console.error('[Dashboard] Failed to save custom name to server:', e);
+        }
+
         toast('Switch renamed');
         loadDashboard();
+    }
+}
+
+function renderValveCard(assetName, assetId, valveState, isIdle = false, customNames = {}) {
+    const toggleKey = `${assetId}_ValveState`;
+    const isRecent = recentToggles[toggleKey] && (Date.now() - recentToggles[toggleKey] < 5000);
+    const boolVal = isRecent ? recentToggles[`${toggleKey}_val`] : toBool(valveState);
+    const storedName = customNames['ValveState'] || localStorage.getItem(`switch_name_${assetId}_ValveState`) || 'Valve';
+    const safeAssetId = assetId.replace(/'/g, "\\'");
+
+    return `
+        <div class="switch-card-wrapper" data-asset-id="${assetId}">
+            <div class="switch-loading-layer"></div>
+            <div class="widget-card" style="width:100%;">
+                <div class="widget-card-header" style="font-size:1rem; border-bottom:1px solid #f0f0f0; margin-bottom:1rem; padding-bottom:0.5rem;">${assetName}</div>
+                <div class="switch-grid">
+                    <div class="switch-item ${boolVal ? 'switch-on' : 'switch-off'} ${isIdle ? 'idle' : ''}">
+                        <div class="switch-info-col">
+                            <div class="switch-label">${storedName}</div>
+                            <span class="switch-rename-btn" onclick="renameSwitch('${safeAssetId}', 'ValveState')">RENAME</span>
+                        </div>
+                        <div class="switch-toggle-col">
+                            <label class="toggle-switch">
+                                <input type="checkbox" ${boolVal ? 'checked' : ''} ${isIdle ? 'disabled' : ''} onchange="toggleValve('${safeAssetId}', this.checked)">
+                                <span class="slider"></span>
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    `;
+}
+
+async function toggleValve(assetId, newValue) {
+    console.log(`[Dashboard] Toggling valve: ${assetId} -> ${newValue}`);
+
+    const wrapper = document.querySelector(`.switch-card-wrapper[data-asset-id="${assetId}"]`);
+    if (wrapper) {
+        if (wrapper.classList.contains('locked')) {
+            const cb = wrapper.querySelector('input[onchange*="toggleValve"]');
+            if (cb) cb.checked = !newValue;
+            return;
+        }
+        wrapper.classList.add('locked');
+        const layer = wrapper.querySelector('.switch-loading-layer');
+        if (layer) {
+            layer.style.animation = 'none';
+            void layer.offsetWidth;
+            layer.style.animation = '';
+        }
+        setTimeout(() => { wrapper.classList.remove('locked'); }, 1500);
+    }
+
+    try {
+        const toggleKey = `${assetId}_ValveState`;
+        recentToggles[toggleKey] = Date.now();
+        recentToggles[`${toggleKey}_val`] = newValue;
+        setTimeout(() => { delete recentToggles[toggleKey]; delete recentToggles[`${toggleKey}_val`]; }, 5000);
+
+        console.log('[Dashboard] Sending ValveState:', newValue);
+
+        const updateRes = await fetch(`${APP_PREFIX}/api/asset/${assetId}/attribute/ValveState`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ value: newValue })
+        });
+
+        if (!updateRes.ok) throw new Error(`Failed to update attribute: ${updateRes.status}`);
+
+        toast(`Valve turned ${newValue ? 'ON' : 'OFF'}`);
+    } catch (e) {
+        toast('Failed to toggle valve');
+        console.error('[Dashboard] Valve toggle error:', e);
     }
 }
 
@@ -153,7 +384,7 @@ async function loadWidgets(assets = []) {
     const rulesContainer = document.getElementById('rulesContainer');
 
     try {
-        const res = await fetch(`/api/user/dashboard/widgets?t=${Date.now()}`);
+        const res = await fetch(`${APP_PREFIX}/api/user/dashboard/widgets?t=${Date.now()}`);
         let widgets = await res.json();
 
         widgets.forEach(w => {
@@ -169,6 +400,7 @@ async function loadWidgets(assets = []) {
         widgets = widgets.filter(w =>
             !w.attributeName.toLowerCase().includes('threshold') &&
             !w.attributeName.toLowerCase().includes('relaydata') &&
+            !w.attributeName.toLowerCase().includes('systemdata') &&
             !(w.displayName && w.displayName.toLowerCase().includes('threshold'))
         );
 
@@ -183,13 +415,86 @@ async function loadWidgets(assets = []) {
         if (sensors.length === 0) {
             sensorsContainer.innerHTML = '<div class="empty-placeholder">No sensors pinned. Go to Device Details to pin some!</div>';
         } else {
-            sensorsContainer.innerHTML = sensors.map(w => renderSensorCard(w)).join('');
+            sensorsContainer.innerHTML = sensors.map(w => {
+                const asset = assets.find(a => a.id === w.assetId);
+                const isOffline = asset ? getAssetStatus(asset.lastActivityTimestamp).isOffline : false;
+                return renderSensorCard(w, isOffline, assets);
+            }).join('');
         }
 
+        // ── Timers Rendering (Highlights + Device Groups) ──
+        const timerHighlightsSection = document.getElementById('timerHighlightsSection');
+        const timerHighlightsGrid = document.getElementById('timerHighlightsGrid');
+        const timerDeviceGroups = document.getElementById('timerDeviceGroups');
+        const timerEmptyState = document.getElementById('timerEmptyState');
+        
         if (timers.length === 0) {
-            timersContainer.innerHTML = '<div class="empty-placeholder">No timers pinned. Go to Device Details to pin some!</div>';
+            timerHighlightsSection.style.display = 'none';
+            timerDeviceGroups.innerHTML = '';
+            timerEmptyState.style.display = 'block';
         } else {
-            timersContainer.innerHTML = timers.map(w => renderTimerCard(w)).join('');
+            timerEmptyState.style.display = 'none';
+            
+            // Fetch highlighted timer keys
+            let highlightedKeys = [];
+            try {
+                const hlRes = await fetch(`${APP_PREFIX}/api/user/preferences/highlights`);
+                highlightedKeys = await hlRes.json();
+            } catch (e) { console.error('Failed to load highlights', e); }
+
+            // Split into Highlights and Groups
+            const highlightHtmls = [];
+            const deviceGroups = {}; // { assetId: { name: '', htmls: [] } }
+
+            timers.forEach(w => {
+                const asset = assets.find(a => a.id === w.assetId);
+                const assetName = asset ? asset.name : (w.assetName || 'Unknown Device');
+                const isOffline = asset ? getAssetStatus(asset.lastActivityTimestamp).isOffline : false;
+                
+                const hlKey = `${w.assetId}__${w.attributeName}`;
+                const isHighlighted = highlightedKeys.includes(hlKey);
+                
+                // Render for device group (no device name in title)
+                if (!deviceGroups[w.assetId]) {
+                    deviceGroups[w.assetId] = { name: assetName, htmls: [] };
+                }
+                deviceGroups[w.assetId].htmls.push(renderTimerCard(w, assetName, isOffline, false, isHighlighted));
+
+                // If highlighted, render again for Highlights section (with device name in title)
+                if (isHighlighted) {
+                    highlightHtmls.push(renderTimerCard(w, assetName, isOffline, true, isHighlighted));
+                }
+            });
+
+            // Populate Highlights Section
+            if (highlightHtmls.length > 0) {
+                timerHighlightsGrid.innerHTML = highlightHtmls.join('');
+                timerHighlightsSection.style.display = 'block';
+            } else {
+                timerHighlightsSection.style.display = 'none';
+                timerHighlightsGrid.innerHTML = '';
+            }
+
+            // Populate Device Groups
+            let groupsHtml = '';
+            for (const [assetId, group] of Object.entries(deviceGroups)) {
+                // Remove non-alphanumeric chars for valid IDs
+                const cleanId = assetId.replace(/[^a-zA-Z0-9]/g, '');
+                const isCollapsed = collapsedDeviceGroups.has(cleanId);
+                const colClass = isCollapsed ? 'collapsed' : '';
+                groupsHtml += `
+                    <div class="timer-device-group">
+                        <div class="timer-device-divider" onclick="toggleTimerDeviceGroup('${cleanId}')">
+                            <span class="timer-device-name">${group.name}</span>
+                            <span class="timer-device-toggle ${colClass}" id="timer-toggle-${cleanId}">▼</span>
+                        </div>
+                        <div class="timer-device-grid widget-grid-4 ${colClass}" id="timer-grid-${cleanId}">
+                            ${group.htmls.join('')}
+                        </div>
+                    </div>
+                `;
+            }
+            timerDeviceGroups.innerHTML = groupsHtml;
         }
 
         if (rulesContainer) {
@@ -198,7 +503,9 @@ async function loadWidgets(assets = []) {
             } else {
                 rulesContainer.innerHTML = rules.map(w => {
                     const asset = assets.find(a => a.id === w.assetId);
-                    return renderRuleCard(w, asset ? asset.attributes : null);
+                    const assetName = asset ? asset.name : (w.assetName || '');
+                    const isOffline = asset ? getAssetStatus(asset.lastActivityTimestamp).isOffline : false;
+                    return renderRuleCard(w, asset ? asset.attributes : null, assetName, isOffline, assets);
                 }).join('');
             }
         }
@@ -211,17 +518,33 @@ async function loadWidgets(assets = []) {
     }
 }
 
-function renderSensorCard(w) {
+function renderSensorCard(w, isOffline = false, allAssets = []) {
+    // If a specific key is pinned, render it with a high-visibility layout
+    if (w.key) {
+        const val = w.value;
+        const valueDisplay = formatSensorValue(val, w.key, w.attributeName);
+        const label = w.displayName || getFriendlyLabel(w.key);
+
+        const content = `
+            <div class="sensor-grid" style="grid-template-columns: 1fr; padding: 0.5rem 1rem 1rem 1rem;">
+                <div class="sensor-item" style="border-bottom:none; flex-direction:column; align-items:flex-start; gap:4px;">
+                    <span class="sensor-value" style="font-size:1.75rem; font-weight:800; color:var(--primary); line-height:1.2;">${valueDisplay}</span>
+                </div>
+            </div>
+        `;
+        return wrapWidgetCard(w, label, content, isOffline);
+    }
+
     const attr = w.attributeName.toLowerCase();
-    if (attr === 'npkdata') return renderNPKCard(w);
-    if (attr === 'envdata') return renderEnvCard(w);
-    if (attr === 'moisturedata') return renderMoistureCard(w);
-    if (attr === 'ruletargets') return renderRuleCard(w);
-    return renderGenericCard(w);
+    if (attr === 'npkdata') return renderNPKCard(w, isOffline);
+    if (attr === 'envdata') return renderEnvCard(w, isOffline);
+    if (attr === 'moisturedata') return renderMoistureCard(w, isOffline);
+    if (attr === 'ruletargets') return renderRuleCard(w, null, '', isOffline, allAssets);
+    return renderGenericCard(w, isOffline);
 }
 
-function renderNPKCard(w) {
-    if (!w.value || typeof w.value !== 'object') return renderGenericCard(w);
+function renderNPKCard(w, isOffline = false) {
+    if (!w.value || typeof w.value !== 'object') return renderGenericCard(w, isOffline);
 
     const keys = Object.keys(w.value);
     const zones = {};
@@ -266,7 +589,7 @@ function renderNPKCard(w) {
 
             content += `<div class="npk-metric">
                 <div class="metric-label">${label}</div>
-                <div class="metric-value">${item.v === '' ? '-' : item.v}</div>
+                <div class="metric-value">${formatSensorValue(item.v, item.k, 'NPKData')}</div>
             </div>`;
         });
 
@@ -274,17 +597,19 @@ function renderNPKCard(w) {
     });
 
     content += '</div>';
-    return wrapWidgetCard(w, 'NPK Sensor Data', content);
+    return wrapWidgetCard(w, w.displayName || 'NPK Sensor Data', content, isOffline);
 }
 
-function renderRuleCard(w, assetAttributes = null) {
+function renderRuleCard(w, assetAttributes = null, assetName = '', isOffline = false, allAssets = []) {
     let rulesList = [];
     if (w.value && typeof w.value === 'object') {
         rulesList = Object.entries(w.value).filter(([key]) => !key.startsWith('_'));
     }
 
     let content;
-    if (rulesList.length === 0) {
+    if (isOffline) {
+        content = '<div style="color:#b91c1c; font-style:italic; padding:1rem; font-weight:600;">Device Offline - Controls Disabled</div>';
+    } else if (rulesList.length === 0) {
         content = '<div style="color:#999; font-style:italic; padding:1rem;">No active rule targets</div>';
     } else {
         content = `<div style="padding:1rem; display:flex; flex-direction:column; gap:0.5rem;">`;
@@ -301,14 +626,25 @@ function renderRuleCard(w, assetAttributes = null) {
                         threshold: parseFloat(parts[1]),
                         targetName: getFriendlyLabel(parts[2]),
                         targetVal: parts[3] === '1' ? 'ON' : 'OFF',
-                        ruleName: parts.length > 4 ? parts[4] : null
+                        ruleName: parts.length > 4 ? parts[4] : null,
+                        whenDeviceId: (parts.length > 5 && parts[5].length > 0) ? parts[5] : null,
+                        timeType: parts.length > 6 ? parts[6] : 'N',
+                        timeStart: parts.length > 7 ? parts[7] : '',
+                        timeEnd: parts.length > 8 ? parts[8] : ''
                     };
                 }
             }
 
             if (parsed) {
                 const sensorKey = ruleKey.split('_')[0];
-                const sensorName = getFriendlyLabel(sensorKey);
+                let sensorName = getFriendlyLabel(sensorKey);
+                
+                if (parsed.whenDeviceId && parsed.whenDeviceId !== w.assetId) {
+                    const sensorDevice = allAssets.find(a => a.id === parsed.whenDeviceId);
+                    if (sensorDevice && sensorDevice.name) {
+                        sensorName = `[${sensorDevice.name}] ${sensorName}`;
+                    }
+                }
 
                 let isActive = false;
                 let currentVal = null;
@@ -333,6 +669,39 @@ function renderRuleCard(w, assetAttributes = null) {
                     }
                 }
 
+                // Check schedule mute status
+                let isMuted = false;
+                let scheduleText = '';
+                if (parsed.timeType !== 'N' && parsed.timeStart && parsed.timeEnd) {
+                    const now = new Date();
+                    const nowMins = now.getHours() * 60 + now.getMinutes();
+                    const startMins = parseInt(parsed.timeStart.substring(0, 2)) * 60 + parseInt(parsed.timeStart.substring(2));
+                    const endMins = parseInt(parsed.timeEnd.substring(0, 2)) * 60 + parseInt(parsed.timeEnd.substring(2));
+
+                    const fmtTime = (hhmm) => {
+                        const h = parseInt(hhmm.substring(0, 2));
+                        const m = hhmm.substring(2);
+                        const suffix = h >= 12 ? 'PM' : 'AM';
+                        const h12 = h % 12 || 12;
+                        return `${h12}:${m} ${suffix}`;
+                    };
+
+                    const inWindow = startMins <= endMins
+                        ? (nowMins >= startMins && nowMins < endMins)
+                        : (nowMins >= startMins || nowMins < endMins);
+
+                    if (parsed.timeType === 'I') {
+                        scheduleText = `Skip ${fmtTime(parsed.timeStart)} - ${fmtTime(parsed.timeEnd)}`;
+                        if (inWindow) isMuted = true;
+                    } else if (parsed.timeType === 'A') {
+                        scheduleText = `Run ${fmtTime(parsed.timeStart)} - ${fmtTime(parsed.timeEnd)}`;
+                        if (!inWindow) isMuted = true;
+                    }
+                }
+
+                // Override active status if muted
+                if (isMuted) isActive = false;
+
                 const displayTitle = parsed.ruleName || getFriendlyLabel(ruleKey);
 
                 const opColors = {
@@ -351,31 +720,40 @@ function renderRuleCard(w, assetAttributes = null) {
                 };
                 const switchColor = getSwitchColor(parsed.targetName);
 
-                const activeStyle = isActive
-                    ? `border-left: 6px solid #2ecc71; background: #e8f8f5; box-shadow: 0 4px 6px rgba(46, 204, 113, 0.2); transform: scale(1.02);`
-                    : `border-left: 4px solid var(--primary); background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,0.05);`;
+                let activeStyle, statusBadge;
+                if (isMuted) {
+                    activeStyle = `border-left: 4px solid #e67e22; background: #fef3e2; box-shadow: 0 1px 2px rgba(0,0,0,0.05);`;
+                    statusBadge = `<span style="float:right; font-size:0.7rem; background:#e67e22; color:white; padding:2px 6px; border-radius:4px; font-weight:bold;">MUTED</span>`;
+                } else if (isActive) {
+                    activeStyle = `border-left: 6px solid #2ecc71; background: #e8f8f5; box-shadow: 0 4px 6px rgba(46, 204, 113, 0.2); transform: scale(1.02);`;
+                    statusBadge = `<span style="float:right; font-size:0.7rem; background:#2ecc71; color:white; padding:2px 6px; border-radius:4px; font-weight:bold;">ACTIVE</span>`;
+                } else {
+                    activeStyle = `border-left: 4px solid var(--primary); background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,0.05);`;
+                    statusBadge = ``;
+                }
 
-                const activeIndicator = isActive
-                    ? `<span style="float:right; font-size:0.7rem; background:#2ecc71; color:white; padding:2px 6px; border-radius:4px; font-weight:bold;">ACTIVE</span>`
-                    : ``;
+                const scheduleHtml = scheduleText
+                    ? `<div style="margin-top:6px; font-size:0.75rem; color:${isMuted ? '#c0792b' : '#888'}; font-weight:600;">${scheduleText}</div>`
+                    : '';
 
                 content += `
                     <div style="${activeStyle} padding:0.75rem; border-radius:4px; font-size:0.9rem; color:#444; transition: all 0.3s ease;">
-                        <div style="font-weight:700; color:${isActive ? '#27ae60' : '#999'}; margin-bottom:4px; text-transform:uppercase; font-size:0.65rem; letter-spacing:0.5px;">
-                            ${displayTitle} ${activeIndicator}
+                        <div style="font-weight:700; color:${isMuted ? '#c0792b' : (isActive ? '#27ae60' : '#999')}; margin-bottom:4px; text-transform:uppercase; font-size:0.65rem; letter-spacing:0.5px;">
+                            ${displayTitle} ${statusBadge}
                         </div>
                         <div style="line-height:1.5;">
                             <span style="font-weight:bold; color:#555;">If</span> 
                             <span style="color:#2980b9; font-weight:700;">${sensorName}</span> 
                             <span style="color:#555;">is</span> 
                             <span style="color:${opColor}; font-weight:800;">${parsed.op}</span> 
-                            <span style="color:#c0392b; font-weight:700;">${parsed.threshold}</span>,
+                            <span style="color:#c0392b; font-weight:700;">${parsed.threshold}${(() => { const u = getSensorUnit(ruleKey.split('_')[0], ''); return u ? ' ' + u : ''; })()}</span>,
                             <br>
                             <span style="font-weight:bold; color:#555;">Set</span> 
                             <span style="color:${switchColor}; font-weight:700;">${parsed.targetName}</span> 
                             <span style="color:#555;">to</span> 
                             <span style="color:${parsed.targetVal === 'ON' ? '#27ae60' : '#c0392b'}; font-weight:700;">${parsed.targetVal}</span>
                         </div>
+                        ${scheduleHtml}
                     </div>
                  `;
             } else {
@@ -386,48 +764,56 @@ function renderRuleCard(w, assetAttributes = null) {
         content += `</div>`;
     }
 
-    return wrapWidgetCard(w, w.assetName || 'Rule Targets', content);
+    let ruleTitle = w.displayName || 'Rule Targets';
+    if (assetName) {
+        ruleTitle = `${ruleTitle} - ${assetName}`;
+    } else if (w.assetName) {
+        ruleTitle = `${ruleTitle} - ${w.assetName}`;
+    }
+    return wrapWidgetCard(w, ruleTitle, content, isOffline);
 }
 
 
-function renderEnvCard(w) {
-    if (!w.value || typeof w.value !== 'object') return renderGenericCard(w);
+function renderEnvCard(w, isOffline = false) {
+    if (!w.value || typeof w.value !== 'object') return renderGenericCard(w, isOffline);
 
     const keys = Object.keys(w.value).sort();
     let content = '<div class="sensor-grid">';
 
     keys.forEach(k => {
+        const val = w.value[k];
         content += `<div class="sensor-item">
             <span class="sensor-label">${getFriendlyLabel(k)}</span>
-            <span class="sensor-value">${w.value[k] === '' ? '-' : w.value[k]}</span>
+            <span class="sensor-value">${formatSensorValue(val, k, 'EnvData')}</span>
         </div>`;
     });
 
     content += '</div>';
-    return wrapWidgetCard(w, 'Environment', content);
+    return wrapWidgetCard(w, w.displayName || 'Environment', content, isOffline);
 }
 
-function renderMoistureCard(w) {
-    if (!w.value || typeof w.value !== 'object') return renderGenericCard(w);
+function renderMoistureCard(w, isOffline = false) {
+    if (!w.value || typeof w.value !== 'object') return renderGenericCard(w, isOffline);
 
     const keys = Object.keys(w.value).sort();
     let content = '<div class="sensor-grid">';
 
     keys.forEach(k => {
+        const val = w.value[k];
         content += `<div class="sensor-item">
             <span class="sensor-label">${getFriendlyLabel(k)}</span>
-            <span class="sensor-value">${w.value[k] === '' ? '-' : w.value[k]}</span>
+            <span class="sensor-value">${formatSensorValue(val, k, 'MoistureData')}</span>
         </div>`;
     });
 
     content += '</div>';
-    return wrapWidgetCard(w, 'Moisture Levels', content);
+    return wrapWidgetCard(w, w.displayName || 'Moisture Levels', content, isOffline);
 }
 
-function renderTimerCard(w) {
-    if (!w.value || typeof w.value !== 'object') return renderGenericCard(w);
+function renderTimerCard(w, assetName, isOffline = false, showDeviceName = true, isHighlighted = false) {
+    if (!w.value || typeof w.value !== 'object') return renderGenericCard(w, isOffline);
 
-    let status = w.value['Status'] || 'Unknown';
+    let status = isOffline ? 'OFFLINE' : (w.value['Status'] || 'Unknown');
     if (typeof status === 'string') status = status.toUpperCase();
     const isActive = status === 'ACTIVE' || status === 'ON';
 
@@ -435,7 +821,7 @@ function renderTimerCard(w) {
         <div style="padding:1rem; display:flex; flex-direction:column; gap:0.5rem;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
                 <span style="font-weight:600; color:#555;">Status</span>
-                <span style="font-weight:700; color:${isActive ? 'var(--success)' : '#999'}">${isActive ? 'ACTIVE' : 'INACTIVE'}</span>
+                <span style="font-weight:700; color:${isOffline ? '#b91c1c' : (isActive ? 'var(--success)' : '#999')}">${isOffline ? 'OFFLINE' : (isActive ? 'ACTIVE' : 'INACTIVE')}</span>
             </div>
     `;
 
@@ -457,8 +843,6 @@ function renderTimerCard(w) {
         `;
     }
 
-    content += '</div>';
-
     if (w.value['Days']) {
         content += `
             <div style="padding:0 1rem 1rem 1rem;">
@@ -479,36 +863,89 @@ function renderTimerCard(w) {
     }
 
     content += '</div>';
-    return wrapWidgetCard(w, w.displayName || 'Timer', content);
+
+    let timerTitle = w.displayName || 'Timer';
+    if (showDeviceName && assetName) {
+        timerTitle = `${timerTitle} - ${assetName}`;
+    }
+    return wrapWidgetCard(w, timerTitle, content, isOffline, true, isHighlighted);
 }
 
-function renderGenericCard(w) {
-    let content = '<div class="generic-content">';
+function renderGenericCard(w, isOffline = false) {
+    let content = '<div class="generic-content" style="padding: 1rem;">';
     if (typeof w.value === 'object' && w.value !== null) {
-        content += '<pre>' + JSON.stringify(w.value, null, 2) + '</pre>';
+        content += '<pre style="background:#f4f4f4; padding:0.5rem; border-radius:4px; font-size:0.8rem; overflow-x:auto;">' + JSON.stringify(w.value, null, 2) + '</pre>';
     } else {
-        content += `<div>${w.value}</div>`;
+        const val = w.value;
+        const formatted = formatSensorValue(val, w.key || '', w.attributeName || '');
+        content += `<div style="font-size:1.5rem; font-weight:700; color:var(--primary);">${formatted}</div>`;
     }
     content += '</div>';
-    return wrapWidgetCard(w, w.displayName || w.attributeName, content);
+    return wrapWidgetCard(w, w.displayName || w.attributeName, content, isOffline);
 }
 
-function wrapWidgetCard(w, title, contentHtml) {
+function wrapWidgetCard(w, title, contentHtml, isOffline = false, isTimer = false, isHighlighted = false) {
     const isFixed = !w.id;
     const isRuleParams = w.attributeName && w.attributeName === 'RuleTargets';
+    const isStandardTimer = isTimer || (w.attributeName && w.attributeName.toLowerCase().startsWith('timer'));
+
+    let starBtnHtml = '';
+    if (isStandardTimer) {
+        starBtnHtml = `<button class="timer-hl-star ${isHighlighted ? 'highlighted' : ''}" 
+                        onclick="toggleHighlightTimer('${w.assetId}', '${w.attributeName}')" 
+                        title="${isHighlighted ? 'Remove from Highlights' : 'Add to Highlights'}">
+                        ${isHighlighted ? '★' : '☆'}
+                       </button>`;
+    }
 
     return `
-        <div class="widget-card">
+        <div class="widget-card ${isOffline ? 'idle' : ''}">
             <div class="widget-card-header" style="display:flex; justify-content:space-between; align-items:center;">
-                <span>${title}</span>
-                <div style="display:flex; gap:8px;">
-                    ${!isRuleParams && !w.attributeName.toLowerCase().startsWith('timer') ? `<span onclick="renameWidget('${w.id}', '${title.replace(/'/g, "\\'")}')" style="cursor:pointer; color:#777; font-size:0.8rem; font-weight:600;">RENAME</span>` : ''}
-                    <span onclick="unpinWidget('${w.assetId}', '${w.attributeName}', '${w.key || ''}')" style="cursor:pointer; color:#999; font-weight:bold;">✕</span>
+                <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding-right:8px;">${title}</span>
+                <div style="display:flex; gap:8px; align-items:center;">
+                    ${starBtnHtml}
+                    ${!isRuleParams && !isStandardTimer ? `<span onclick="renameWidget('${w.id}', '${title.replace(/'/g, "\\'")}')" style="cursor:pointer; color:#777; font-size:0.8rem; font-weight:600;">RENAME</span>` : ''}
+                    <span onclick="unpinWidget('${w.assetId}', '${w.attributeName}', '${w.key || ''}')" style="cursor:pointer; color:#999; font-weight:bold; font-size:1.1rem; line-height:1;">✕</span>
                 </div>
             </div>
             ${contentHtml}
         </div>
     `;
+}
+
+// ── Dashboard Timer Highlight Logic ──
+async function toggleHighlightTimer(assetId, attributeName) {
+    try {
+        const res = await fetch(`${APP_PREFIX}/api/user/preferences/highlight`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ assetId, attributeName })
+        });
+        const data = await res.json();
+        if (data.status === 'success') {
+            loadDashboard(); // Refresh to update grids immediately
+        } else {
+            toast('Failed to update highlight');
+        }
+    } catch (e) {
+        console.error(e);
+        toast('Connection error');
+    }
+}
+
+function toggleTimerDeviceGroup(cleanId) {
+    const grid = document.getElementById(`timer-grid-${cleanId}`);
+    const icon = document.getElementById(`timer-toggle-${cleanId}`);
+    if (grid) {
+        const isCollapsed = grid.classList.toggle('collapsed');
+        icon.classList.toggle('collapsed');
+        if (isCollapsed) {
+            collapsedDeviceGroups.add(cleanId);
+        } else {
+            collapsedDeviceGroups.delete(cleanId);
+        }
+        saveCollapsedState();
+    }
 }
 
 async function unpinWidget(assetId, attributeName, key) {
@@ -520,7 +957,7 @@ async function unpinWidget(assetId, attributeName, key) {
             key: key || null
         };
 
-        const res = await fetch('/api/user/preferences/pin', {
+        const res = await fetch(`${APP_PREFIX}/api/user/preferences/pin`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
@@ -554,22 +991,7 @@ async function renameWidget(widgetId, currentName) {
     }
 }
 
-function getFriendlyLabel(key) {
-    const names = window.friendlyNames || {};
-    if (names.keys && names.keys[key]) {
-        return names.keys[key];
-    }
-    if (names.attributes && names.attributes[key]) {
-        return names.attributes[key];
-    }
-
-    if (/^t(\d+)?$/i.test(key)) return key.replace(/t/i, 'Temperature');
-    if (/^h(\d+)?$/i.test(key)) return key.replace(/h/i, 'Humidity');
-    if (/^m(\d+)?$/i.test(key)) return key.replace(/m/i, 'Moisture');
-    if (/^r(\d+)?$/i.test(key)) return key.replace(/r/i, 'Switch');
-
-    return key.replace(/([A-Z])/g, ' $1').trim();
-}
+// getFriendlyLabel is provided by main.js
 
 function toBool(val) {
     if (typeof val === 'boolean') return val;
@@ -593,23 +1015,9 @@ function toast(msg) {
     setTimeout(() => div.remove(), 3000);
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
+    await ensureFriendlyNames();
     loadDashboard();
-    setInterval(loadDashboard, 1000);
+    setInterval(loadDashboard, 3000);
 });
 
-async function keepAlive(assets) {
-    for (const asset of assets) {
-        if (asset.attributes?.RelayData) {
-            try {
-                await fetch(`/api/asset/${asset.id}/attribute/RelayData`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ value: asset.attributes.RelayData })
-                });
-            } catch (e) {
-                console.error('[Dashboard] Keep-alive failed for', asset.id, e);
-            }
-        }
-    }
-}

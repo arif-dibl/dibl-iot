@@ -5,13 +5,18 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>DIBL IoT - {% block title %}Dashboard{% endblock %}</title>
-    <link rel="icon" type="image/png" href="{{ url_for('static', path='images/favicon.png') }}">
-    <link rel="shortcut icon" type="image/png" href="{{ url_for('static', path='images/favicon.png') }}">
-    <link rel="stylesheet" href="{{ url_for('static', path='css/common.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', path='css/dashboard.css') }}">
+    <link rel="icon" type="image/png" href="{{ prefix }}/static/images/favicon.png">
+    <link rel="shortcut icon" type="image/png" href="{{ prefix }}/static/images/favicon.png">
+    <link rel="stylesheet" href="{{ prefix }}/static/css/common.css">
+    <link rel="stylesheet" href="{{ prefix }}/static/css/dashboard.css">
     <style>
         /* Additional overrides if needed */
     </style>
+    <!-- Global prefix variable for JavaScript -->
+    <script>
+        const BASE_PREFIX = "{{ prefix }}";
+        const APP_PREFIX = "{{ prefix }}/{{ request.session.username or '' }}";
+    </script>
 </head>
 
 <body>
@@ -19,20 +24,26 @@
         <!-- Top Navigation -->
         <header class="top-nav">
             <div class="nav-brand">
-                <img src="{{ url_for('static', path='images/logo.png') }}" alt="DIBL IoT">
-                <span>DIBL IoT</span>
+                <a href="{{ prefix }}/{{ request.session.username }}/dashboard" style="display:flex; align-items:center; text-decoration:none; color:inherit;">
+                    <img src="{{ prefix }}/static/images/logo.png" alt="DIBL IoT">
+                    <span style="display:none;">DIBL IoT</span>
+                </a>
             </div>
             <nav class="nav-links">
-                <a href="/dashboard" class="nav-item {% if page == 'dashboard' %}active{% endif %}">
+                <a href="{{ prefix }}/{{ request.session.username }}/dashboard"
+                    class="nav-item {% if page == 'dashboard' %}active{% endif %}">
                     Dashboard
                 </a>
-                <a href="/assets" class="nav-item {% if page == 'assets' %}active{% endif %}">
+                <a href="{{ prefix }}/{{ request.session.username }}/assets"
+                    class="nav-item {% if page == 'assets' %}active{% endif %}">
                     My IoT Devices
                 </a>
-                <a href="/rules" class="nav-item {% if page == 'rules' %}active{% endif %}">
+                <a href="{{ prefix }}/{{ request.session.username }}/rules"
+                    class="nav-item {% if page == 'rules' %}active{% endif %}">
                     Rules
                 </a>
-                <a href="/timers" class="nav-item {% if page == 'timers' %}active{% endif %}">
+                <a href="{{ prefix }}/{{ request.session.username }}/timers"
+                    class="nav-item {% if page == 'timers' %}active{% endif %}">
                     Timers
                 </a>
                 <div style="flex:1"></div> <!-- Spacer -->
@@ -43,18 +54,45 @@
                         <span class="dots">&bull;&bull;&bull;</span>
                     </button>
                     <div class="dropdown-content" id="navMenuContent">
+                        <!-- Mobile Only Links -->
+                        <div class="mobile-nav-item">
+                            <h6 class="dropdown-header">Navigation</h6>
+                            <a href="{{ prefix }}/{{ request.session.username }}/dashboard"
+                                class="nav-item {% if page == 'dashboard' %}active{% endif %}">
+                                Dashboard
+                            </a>
+                            <a href="{{ prefix }}/{{ request.session.username }}/assets"
+                                class="nav-item {% if page == 'assets' %}active{% endif %}">
+                                My IoT Devices
+                            </a>
+                            <a href="{{ prefix }}/{{ request.session.username }}/rules"
+                                class="nav-item {% if page == 'rules' %}active{% endif %}">
+                                Rules
+                            </a>
+                            <a href="{{ prefix }}/{{ request.session.username }}/timers"
+                                class="nav-item {% if page == 'timers' %}active{% endif %}">
+                                Timers
+                            </a>
+                            <div class="dropdown-divider"></div>
+                        </div>
 
-                        <a href="/settings" class="nav-item {% if page == 'settings' %}active{% endif %}">
+                    <a href="{{ prefix }}/{{ request.session.username }}/settings"
+                            class="nav-item {% if page == 'settings' %}active{% endif %}">
                             User Settings
                         </a>
-                        <a href="/test" class="nav-item {% if page == 'test' %}active{% endif %}">
+                        {% if request.session.username == 'arif' %}
+                        <a href="{{ prefix }}/{{ request.session.username }}/test"
+                            class="nav-item {% if page == 'test' %}active{% endif %}">
                             Test API
                         </a>
-                        <a href="/history-logs" class="nav-item {% if page == 'history_logs' %}active{% endif %}">
+                        {% endif %}
+                        <a href="{{ prefix }}/{{ request.session.username }}/history-logs"
+                            class="nav-item {% if page == 'history_logs' %}active{% endif %}">
                             History Logs
                         </a>
+
                         <div class="dropdown-divider"></div>
-                        <a href="/logout" class="nav-item logout" onclick="clearDiblCache()">
+                        <a href="{{ prefix }}/logout" class="nav-item logout" onclick="clearDiblCache()">
                             Logout
                         </a>
                     </div>
@@ -78,7 +116,7 @@
     </div>
 
     <!-- Scripts -->
-    <script src="{{ url_for('static', path='js/main.js') }}"></script>
+    <script src="{{ prefix }}/static/js/main.js"></script>
     {% block scripts %}{% endblock %}
     <script>
         // Navigation Dropdown Logic

@@ -4,13 +4,15 @@ let currentAssetId = null;
 let allAttributes = {};
 let isRulesPinned = false;
 let rulesTimestamp = null;
+let allUserAssets = [];
 
 
 async function init() {
     try {
-        const res = await fetch('/api/user/assets');
+        const res = await fetch(`${APP_PREFIX}/api/user/assets`);
         const data = await res.json();
         const assets = Array.isArray(data) ? data : (data.assets || []);
+        allUserAssets = assets;
 
         const select = document.getElementById('assetSelect');
         assets.forEach(asset => {
@@ -34,84 +36,122 @@ async function loadAsset(assetId) {
     }
 
     currentAssetId = assetId;
-    currentAssetId = assetId;
     document.getElementById('addRuleBtn').disabled = false;
     document.getElementById('pinRulesBtn').disabled = false;
 
     try {
-        const res = await fetch(`/api/asset/${currentAssetId}`);
+        const res = await fetch(`${APP_PREFIX}/api/asset/${currentAssetId}`);
         const asset = await res.json();
         allAttributes = asset.attributes || {};
 
         let rTargets = asset.attributes['RuleTargets'];
-        if (rTargets && rTargets._timestamp) {
-            rulesTimestamp = rTargets._timestamp;
-        } else {
-            rulesTimestamp = null;
-        }
+        rulesTimestamp = null;
 
+        // Parse server RuleTargets
+        if (typeof rTargets === 'string') {
+            try { rTargets = JSON.parse(rTargets); } catch (e) { rTargets = {}; }
+        }
+        if (!rTargets) rTargets = {};
+
+        // Parse localStorage
+        let localRules = [];
         const stored = localStorage.getItem(`rules_${assetId}`);
         if (stored) {
-            rules = JSON.parse(stored);
-            rules.forEach(r => { if (r.enabled === undefined) r.enabled = true; });
-            ruleIdCounter = Math.max(...rules.map(r => parseInt(r.id.split('_')[1]) || 0), 0) + 1;
-        } else {
-            rules = [];
-
-            if (typeof rTargets === 'string') {
-                try { rTargets = JSON.parse(rTargets); } catch (e) { rTargets = {}; }
-            }
-
-            if (rTargets && typeof rTargets === 'object') {
-                console.log('Recovering rules from RuleTargets...', rTargets);
-
-                Object.entries(rTargets).forEach(([key, valStr]) => {
-                    try {
-                        let ruleId = `rule_${ruleIdCounter++}`;
-                        const keyParts = key.split('_rule_');
-                        let sensorKey = keyParts[0];
-
-                        if (keyParts.length > 1) {
-                            ruleId = `rule_${keyParts[1]}`;
-                            const numId = parseInt(keyParts[1]);
-                            if (!isNaN(numId) && numId >= ruleIdCounter) ruleIdCounter = numId + 1;
-                        }
-
-                        const parts = valStr.split(':');
-                        if (parts.length >= 4) {
-                            let op = parts[0];
-                            if (op === '==') op = '=';
-
-                            const rName = parts.length > 4 ? parts[4] : `Rule ${ruleIdCounter}`;
-                            const rVal = parts[3] === '1';
-
-                            let sensorPath = '';
-                            if (asset.attributes.EnvData && asset.attributes.EnvData[sensorKey] !== undefined) sensorPath = `EnvData.${sensorKey}`;
-                            else if (asset.attributes.MoistureData && asset.attributes.MoistureData[sensorKey] !== undefined) sensorPath = `MoistureData.${sensorKey}`;
-                            else if (asset.attributes.NPKData && asset.attributes.NPKData[sensorKey] !== undefined) sensorPath = `NPKData.${sensorKey}`;
-
-                            if (sensorPath) {
-                                rules.push({
-                                    id: ruleId,
-                                    name: rName,
-                                    sensor: sensorPath,
-                                    operator: op,
-                                    value: parseFloat(parts[1]),
-                                    relay: `RelayData.${parts[2]}`,
-                                    relayState: rVal,
-                                    enabled: true
-                                });
-                            }
-                        }
-                    } catch (e) { console.error('Error parsing rule recovery:', e); }
-                });
-
-                if (rules.length > 0) {
-                    localStorage.setItem(`rules_${assetId}`, JSON.stringify(rules));
-                    toast('Restored rules from device');
-                }
-            }
+            try { localRules = JSON.parse(stored); } catch (e) {}
         }
+
+        rules = [];
+        let maxRuleIdNum = 0;
+        let serverRuleIds = new Set();
+
+        // 1. Recover rules from server RuleTargets
+        if (typeof rTargets === 'object') {
+            Object.entries(rTargets).forEach(([key, valStr]) => {
+                try {
+                    if (key.startsWith('_')) return; // skip metadata keys
+                    let ruleId = `rule_${ruleIdCounter++}`;
+                    const keyParts = key.split('_rule_');
+                    let sensorKey = keyParts[0];
+
+                    if (keyParts.length > 1) {
+                        ruleId = `rule_${keyParts[1]}`;
+                    }
+                    const numId = parseInt(ruleId.split('_')[1]);
+                    if (!isNaN(numId) && numId > maxRuleIdNum) maxRuleIdNum = numId;
+
+                    serverRuleIds.add(ruleId);
+
+                    const parts = valStr.split(':');
+                    if (parts.length >= 4) {
+                        let op = parts[0];
+                        if (op === '==') op = '=';
+
+                        const rName = parts.length > 4 ? parts[4] : `Rule ${numId || ruleIdCounter}`;
+                        const rVal = parts[3] === '1';
+
+                        // Parse whenDeviceId (field 5)
+                        const rawWhenId = parts.length > 5 ? parts[5] : null;
+                        const whenDeviceId = (rawWhenId && rawWhenId.length > 0) ? rawWhenId : null;
+
+                        // Parse schedule limit fields (fields 6, 7, 8)
+                        const timeType = parts.length > 6 ? parts[6] : 'N';
+                        const rawStart = parts.length > 7 ? parts[7] : '';
+                        const rawEnd = parts.length > 8 ? parts[8] : '';
+                        const timeStart = rawStart ? rawStart.substring(0,2) + ':' + rawStart.substring(2) : '';
+                        const timeEnd = rawEnd ? rawEnd.substring(0,2) + ':' + rawEnd.substring(2) : '';
+
+                        // Fix sensorPath lookup for cross-device rules
+                        let targetAsset = asset;
+                        if (whenDeviceId && whenDeviceId !== currentAssetId) {
+                            targetAsset = allUserAssets.find(a => a.id === whenDeviceId) || asset;
+                        }
+
+                        let sensorPath = '';
+                        if (targetAsset.attributes?.EnvData && targetAsset.attributes.EnvData[sensorKey] !== undefined) sensorPath = `EnvData.${sensorKey}`;
+                        else if (targetAsset.attributes?.MoistureData && targetAsset.attributes.MoistureData[sensorKey] !== undefined) sensorPath = `MoistureData.${sensorKey}`;
+                        else if (targetAsset.attributes?.NPKData && targetAsset.attributes.NPKData[sensorKey] !== undefined) sensorPath = `NPKData.${sensorKey}`;
+                        else {
+                            // Fallback based on prefix
+                            if (sensorKey.startsWith('m')) sensorPath = `MoistureData.${sensorKey}`;
+                            else if (['n', 'p', 'k', 'ec', 'ph'].some(prefix => sensorKey.startsWith(prefix))) sensorPath = `NPKData.${sensorKey}`;
+                            else sensorPath = `EnvData.${sensorKey}`;
+                        }
+
+                        if (sensorPath) {
+                            rules.push({
+                                id: ruleId,
+                                name: rName,
+                                sensor: sensorPath,
+                                operator: op,
+                                value: parseFloat(parts[1]),
+                                relay: `RelayData.${parts[2]}`,
+                                relayState: rVal,
+                                enabled: true,
+                                whenDeviceId: whenDeviceId,
+                                timeType: timeType !== 'N' ? timeType : 'N',
+                                timeStart: timeStart,
+                                timeEnd: timeEnd
+                            });
+                        }
+                    }
+                } catch (e) { console.error('Error parsing rule recovery:', e); }
+            });
+        }
+
+        // 2. Add local rules that aren't on the server (disabled or unsaved)
+        localRules.forEach(lr => {
+            const numId = parseInt(lr.id.split('_')[1]);
+            if (!isNaN(numId) && numId > maxRuleIdNum) maxRuleIdNum = numId;
+
+            if (!serverRuleIds.has(lr.id)) {
+                lr.enabled = false;
+                if (!lr.sensor) lr.enabled = true; // New, unsaved rule
+                rules.push(lr);
+            }
+        });
+
+        ruleIdCounter = maxRuleIdNum + 1;
+        localStorage.setItem(`rules_${assetId}`, JSON.stringify(rules));
 
         renderRules();
         checkPinStatus();
@@ -132,7 +172,10 @@ function addRule() {
         value: 30,
         relay: '',
         relayState: true,
-        enabled: true
+        enabled: true,
+        timeType: 'N',
+        timeStart: '',
+        timeEnd: ''
     });
 
     renderRules();
@@ -169,7 +212,7 @@ async function saveRule(ruleId) {
 
         if (rule.enabled) {
             const state = rule.relayState !== undefined ? rule.relayState : true;
-            await updateRuleTargets(rule.sensor, rule.relay, state, rule.operator, rule.value, ruleId, rule.name);
+            await updateRuleTargets(rule.sensor, rule.relay, state, rule.operator, rule.value, ruleId, rule.name, rule.whenDeviceId);
         } else if (!rule.enabled && rule.sensor) {
             await clearRuleTarget(rule.sensor, ruleId);
         }
@@ -208,9 +251,15 @@ function saveToLocalStorage() {
     if (currentAssetId) localStorage.setItem(`rules_${currentAssetId}`, JSON.stringify(rules));
 }
 
-function getKeysFromAttribute(attrName) {
-    if (!allAttributes[attrName]) return [];
-    let val = allAttributes[attrName];
+function getKeysFromAsset(assetId, attrName) {
+    let attrs = allAttributes;
+    if (assetId && assetId !== currentAssetId) {
+        const asset = allUserAssets.find(a => a.id === assetId);
+        attrs = asset ? (asset.attributes || {}) : {};
+    }
+
+    if (!attrs[attrName]) return [];
+    let val = attrs[attrName];
 
     if (typeof val === 'string') {
         try { val = JSON.parse(val); } catch (e) { return []; }
@@ -222,25 +271,50 @@ function getKeysFromAttribute(attrName) {
     return [];
 }
 
-function getSensorOptions() {
+function getSensorOptions(assetId) {
     const sensors = [];
 
-    getKeysFromAttribute('EnvData').forEach(k =>
-        sensors.push({ value: `EnvData.${k}`, label: `EnvData.${k}` }));
+    const groupNames = {
+        'EnvData': typeof getFriendlyLabel === 'function' ? getFriendlyLabel('EnvData', true) : 'Environment Data',
+        'MoistureData': typeof getFriendlyLabel === 'function' ? getFriendlyLabel('MoistureData', true) : 'Moisture Data',
+        'NPKData': typeof getFriendlyLabel === 'function' ? getFriendlyLabel('NPKData', true) : 'NPK Data'
+    };
 
-    getKeysFromAttribute('MoistureData').forEach(k =>
-        sensors.push({ value: `MoistureData.${k}`, label: `MoistureData.${k}` }));
+    getKeysFromAsset(assetId, 'EnvData').forEach(k => {
+        const keyLabel = typeof getFriendlyLabel === 'function' ? getFriendlyLabel(k) : k;
+        sensors.push({ value: `EnvData.${k}`, label: `${groupNames['EnvData']} → ${keyLabel}` });
+    });
 
-    getKeysFromAttribute('NPKData').forEach(k =>
-        sensors.push({ value: `NPKData.${k}`, label: `NPKData.${k}` }));
+    getKeysFromAsset(assetId, 'MoistureData').forEach(k => {
+        const keyLabel = typeof getFriendlyLabel === 'function' ? getFriendlyLabel(k) : k;
+        sensors.push({ value: `MoistureData.${k}`, label: `${groupNames['MoistureData']} → ${keyLabel}` });
+    });
+
+    getKeysFromAsset(assetId, 'NPKData').forEach(k => {
+        const keyLabel = typeof getFriendlyLabel === 'function' ? getFriendlyLabel(k) : k;
+        sensors.push({ value: `NPKData.${k}`, label: `${groupNames['NPKData']} → ${keyLabel}` });
+    });
 
     return sensors.sort((a, b) => a.label.localeCompare(b.label));
 }
 
+function getKeysFromAttribute(attrName) {
+    return getKeysFromAsset(currentAssetId, attrName);
+}
+
 function getRelayOptions() {
     const relays = [];
-    getKeysFromAttribute('RelayData').forEach(k =>
-        relays.push({ value: `RelayData.${k}`, label: `RelayData.${k}` }));
+    getKeysFromAttribute('RelayData').forEach(k => {
+        const keyLabel = typeof getFriendlyLabel === 'function' ? getFriendlyLabel(k) : k;
+        relays.push({ value: `RelayData.${k}`, label: keyLabel });
+    });
+
+    // Fallback for cdvalve assets: if no relays, check for ValveState
+    if (relays.length === 0 && allAttributes['ValveState'] !== undefined) {
+        const valveLabel = typeof getFriendlyLabel === 'function' ? getFriendlyLabel('valve') : 'Valve';
+        relays.push({ value: 'ValveState', label: valveLabel });
+    }
+
     return relays;
 }
 
@@ -286,7 +360,6 @@ function renderRules() {
         return;
     }
 
-    const sensors = getSensorOptions();
     const relays = getRelayOptions();
 
     let timestampHtml = '';
@@ -296,7 +369,9 @@ function renderRules() {
         timestampHtml = `<div style="grid-column: 1/-1; text-align: right; color: var(--text-muted); font-size: 0.8rem; margin-bottom: 0.5rem;">Last Updated: ${formatted}</div>`;
     }
 
-    container.innerHTML = timestampHtml + rules.map(rule => `
+    container.innerHTML = timestampHtml + rules.map(rule => {
+        const sensors = getSensorOptions(rule.whenDeviceId || currentAssetId);
+        return `
         <div class="rule-card">
             <div class="rule-card-header">
                 <input type="text" class="rule-name-input" value="${rule.name || ''}" 
@@ -320,6 +395,20 @@ function renderRules() {
             <div class="rule-card-body">
                 <div class="logic-block">
                     <span class="logic-label">When Condition</span>
+                    <div class="device-selector-row" id="deviceRow_when_${rule.id}">
+                        <div class="device-label-group">
+                            <span class="device-chip">${getWhenDeviceLabel(rule)}</span>
+                        </div>
+                        <button class="btn-device-change" onclick="showDeviceChangeConfirm('${rule.id}')">Change</button>
+                    </div>
+                    <div class="device-confirm" id="deviceConfirm_${rule.id}" style="display:none;">
+                        <span class="device-confirm-text">Are you sure?</span>
+                        <div class="device-confirm-actions">
+                            <button class="btn-confirm-yes" onclick="showDeviceList('${rule.id}')">Yes</button>
+                            <button class="btn-confirm-no" onclick="hideDeviceChangeConfirm('${rule.id}')">No</button>
+                        </div>
+                    </div>
+                    <div class="device-list" id="deviceList_${rule.id}" style="display:none;"></div>
                     <div class="start-controls">
                         <select class="form-control" style="flex: 2; min-width: 140px;" onchange="updateRule('${rule.id}', 'sensor', this.value)">
                             <option value="">Select sensor...</option>
@@ -338,10 +427,15 @@ function renderRules() {
                 
                 <div class="logic-block">
                     <span class="logic-label">Then Action</span>
+                    <div class="device-selector-row device-readonly">
+                        <div class="device-label-group">
+                            <span class="device-chip device-chip-muted">This Device</span>
+                        </div>
+                    </div>
                     <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
                         <span style="color: var(--text-dark);">Set</span>
                         <select class="form-control" style="flex: 1;" onchange="updateRule('${rule.id}', 'relay', this.value)">
-                            <option value="">Select relay...</option>
+                            <option value="">Select output...</option>
                             ${relays.map(r => `<option value="${r.value}" ${rule.relay === r.value ? 'selected' : ''}>${r.label}</option>`).join('')}
                         </select>
                         <span style="color: var(--text-dark);">to</span>
@@ -357,13 +451,82 @@ function renderRules() {
                         </div>
                     </div>
                 </div>
+
+                <div class="logic-block schedule-limit-block">
+                    <div class="schedule-limit-header">
+                        <span class="logic-label" style="margin: 0;">Schedule Limit</span>
+                        <label class="toggle-switch" style="transform: scale(0.7);">
+                            <input type="checkbox" ${rule.timeType !== 'N' ? 'checked' : ''}
+                                   onchange="toggleScheduleLimit('${rule.id}', this.checked)">
+                            <span class="slider"></span>
+                        </label>
+                    </div>
+                    <div id="scheduleConfig_${rule.id}" class="schedule-config" style="display: ${rule.timeType !== 'N' ? 'flex' : 'none'};">
+                        <select class="form-control" style="flex: 1.2; min-width: 120px;" onchange="updateRule('${rule.id}', 'timeType', this.value)">
+                            <option value="I" ${rule.timeType === 'I' ? 'selected' : ''}>Skip during</option>
+                            <option value="A" ${rule.timeType === 'A' ? 'selected' : ''}>Run during</option>
+                        </select>
+                        <input type="time" class="form-control" style="flex: 1; min-width: 90px;" value="${rule.timeStart || ''}" 
+                               onchange="updateRule('${rule.id}', 'timeStart', this.value)">
+                        <span style="color: var(--text-muted); font-size: 0.85rem; white-space: nowrap;">to</span>
+                        <input type="time" class="form-control" style="flex: 1; min-width: 90px;" value="${rule.timeEnd || ''}" 
+                               onchange="updateRule('${rule.id}', 'timeEnd', this.value)">
+                    </div>
+                </div>
                 
                 <div style="margin-top: 0.5rem; text-align: right;">
                      <button class="btn-sm" style="width: 100%; margin-top: 1rem;" onclick="saveRule('${rule.id}')">Save Changes</button>
                 </div>
             </div>
         </div>
-    `).join('');
+    `;
+    }).join('');
+}
+
+function getDeviceListHtml(ruleId) {
+    return allUserAssets.map(asset => {
+        const isCurrent = asset.id === currentAssetId;
+        return `<div class="device-list-item ${isCurrent ? 'current' : ''}" onclick="selectWhenDevice('${ruleId}', '${asset.id}')">
+            <span class="device-list-name">${asset.name}</span>
+            ${isCurrent ? '<span class="device-list-badge">This Device</span>' : ''}
+        </div>`;
+    }).join('');
+}
+
+function showDeviceChangeConfirm(ruleId) {
+    document.getElementById(`deviceRow_when_${ruleId}`).style.display = 'none';
+    document.getElementById(`deviceConfirm_${ruleId}`).style.display = 'flex';
+}
+
+function hideDeviceChangeConfirm(ruleId) {
+    document.getElementById(`deviceConfirm_${ruleId}`).style.display = 'none';
+    document.getElementById(`deviceList_${ruleId}`).style.display = 'none';
+    document.getElementById(`deviceRow_when_${ruleId}`).style.display = 'flex';
+}
+
+function showDeviceList(ruleId) {
+    document.getElementById(`deviceConfirm_${ruleId}`).style.display = 'none';
+    const listEl = document.getElementById(`deviceList_${ruleId}`);
+    listEl.innerHTML = getDeviceListHtml(ruleId);
+    listEl.style.display = 'block';
+}
+
+function selectWhenDevice(ruleId, assetId) {
+    const rule = rules.find(r => r.id === ruleId);
+    if (rule) {
+        rule.whenDeviceId = assetId;
+        rule.sensor = ''; // reset sensor selection when device changes
+    }
+    hideDeviceChangeConfirm(ruleId);
+    renderRules();
+}
+
+function getWhenDeviceLabel(rule) {
+    if (!rule.whenDeviceId || rule.whenDeviceId === currentAssetId) {
+        return 'This Device';
+    }
+    const asset = allUserAssets.find(a => a.id === rule.whenDeviceId);
+    return asset ? asset.name : 'Unknown Device';
 }
 
 function getOperatorCode(op) {
@@ -375,7 +538,7 @@ function getOperatorCode(op) {
     return 0;
 }
 
-async function updateRuleTargets(sensorPath, targetRelay, targetState, operator, threshold, ruleId, ruleName) {
+async function updateRuleTargets(sensorPath, targetRelay, targetState, operator, threshold, ruleId, ruleName, whenDeviceId) {
     const attrName = "RuleTargets";
     const { key: sensorKey } = parseThresholdAttribute(sensorPath);
     if (!sensorKey) return;
@@ -384,7 +547,7 @@ async function updateRuleTargets(sensorPath, targetRelay, targetState, operator,
 
     console.log(`[Rules] Syncing targets...`);
 
-    const asset = await fetch(`/api/asset/${currentAssetId}`).then(r => r.json());
+    const asset = await fetch(`${APP_PREFIX}/api/asset/${currentAssetId}`).then(r => r.json());
     let targets = asset.attributes[attrName] || {};
 
     if (typeof targets === 'string') {
@@ -400,13 +563,22 @@ async function updateRuleTargets(sensorPath, targetRelay, targetState, operator,
     let groovyOp = operator;
     if (operator === '=') groovyOp = '==';
 
-    const valToStore = `${groovyOp}:${threshold}:${rVal}:${targetState ? '1' : '0'}:${ruleName || ''}`;
+    // Build the whenDeviceId field (field 5) — empty string if same device
+    const deviceField = (whenDeviceId && whenDeviceId !== currentAssetId) ? whenDeviceId : '';
+
+    // Build schedule limit fields (fields 6, 7, 8)
+    const rule = rules.find(r => r.id === ruleId);
+    const timeType = (rule && rule.timeType && rule.timeType !== 'N') ? rule.timeType : 'N';
+    const timeStart = (rule && rule.timeStart) ? rule.timeStart.replace(':', '') : '';
+    const timeEnd = (rule && rule.timeEnd) ? rule.timeEnd.replace(':', '') : '';
+
+    let valToStore = `${groovyOp}:${threshold}:${rVal}:${targetState ? '1' : '0'}:${ruleName || ''}:${deviceField}:${timeType}:${timeStart}:${timeEnd}`;
 
     targets[uniqueKey] = valToStore;
 
     console.log(`[Rules] Setting ${attrName}.${uniqueKey} = ${valToStore}`);
 
-    await fetch(`/api/asset/${currentAssetId}/attribute/${attrName}`, {
+    await fetch(`${APP_PREFIX}/api/asset/${currentAssetId}/attribute/${attrName}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ value: targets })
@@ -422,7 +594,7 @@ async function clearRuleTarget(sensorPath, ruleId) {
 
     console.log(`[Rules] Clearing target for ${uniqueKey}...`);
 
-    const asset = await fetch(`/api/asset/${currentAssetId}`).then(r => r.json());
+    const asset = await fetch(`${APP_PREFIX}/api/asset/${currentAssetId}`).then(r => r.json());
     let targets = asset.attributes[attrName] || {};
 
     if (typeof targets === 'string') {
@@ -436,7 +608,7 @@ async function clearRuleTarget(sensorPath, ruleId) {
 
     console.log(`[Rules] Removed ${uniqueKey} from ${attrName}`);
 
-    await fetch(`/api/asset/${currentAssetId}/attribute/${attrName}`, {
+    await fetch(`${APP_PREFIX}/api/asset/${currentAssetId}/attribute/${attrName}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ value: targets })
@@ -446,7 +618,7 @@ async function clearRuleTarget(sensorPath, ruleId) {
 async function checkPinStatus() {
     if (!currentAssetId) return;
     try {
-        const res = await fetch('/api/user/preferences');
+        const res = await fetch(`${APP_PREFIX}/api/user/preferences`);
         const prefs = await res.json();
         const pinned = prefs.pinned || [];
 
@@ -480,7 +652,7 @@ async function pinRulesToDashboard() {
             displayName: 'My Rules'
         };
 
-        const res = await fetch('/api/user/preferences/pin', {
+        const res = await fetch(`${APP_PREFIX}/api/user/preferences/pin`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
@@ -500,6 +672,23 @@ async function pinRulesToDashboard() {
     }
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+function toggleScheduleLimit(ruleId, isEnabled) {
+    const rule = rules.find(r => r.id === ruleId);
+    if (!rule) return;
+
+    const panel = document.getElementById(`scheduleConfig_${ruleId}`);
+    if (isEnabled) {
+        rule.timeType = rule.timeType === 'N' ? 'I' : rule.timeType;
+        if (panel) panel.style.display = 'flex';
+    } else {
+        rule.timeType = 'N';
+        rule.timeStart = '';
+        rule.timeEnd = '';
+        if (panel) panel.style.display = 'none';
+    }
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+    if (typeof ensureFriendlyNames === 'function') await ensureFriendlyNames();
     init();
 });

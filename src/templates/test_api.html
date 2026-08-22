@@ -4,7 +4,7 @@
 {% block header %}API Test Console{% endblock %}
 
 {% block content %}
-<div style="display:grid; grid-template-columns: 1fr 2fr; gap:2rem;">
+<div class="test-api-grid">
 
     <!-- Useful URLs -->
     <div class="card">
@@ -88,9 +88,9 @@
     </div>
 </div>
 
-<link rel="stylesheet" href="{{ url_for('static', path='css/test_api.css') }}">
+<link rel="stylesheet" href="{{ prefix }}/static/css/test_api.css">
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', path='js/test_api.js') }}"></script>
+<script src="{{ prefix }}/static/js/test_api.js"></script>
 {% endblock %}

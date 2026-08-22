@@ -3,8 +3,53 @@ import json
 import base64
 import re
 import time
-from fastapi import Request
+from fastapi import Request, HTTPException, status, Depends
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+import secrets
 from fastapi.responses import RedirectResponse
+import time
+
+class NotAuthenticatedException(Exception):
+    def __init__(self, redirect_url: str):
+        self.redirect_url = redirect_url
+
+security = HTTPBasic()
+
+def auth_test_api(credentials: HTTPBasicCredentials = Depends(security)):
+    """
+    Basic Auth dependency strictly for the Test API page.
+    Validates against hardcoded specific user/password (arif / 12345).
+    """
+    correct_username = secrets.compare_digest(credentials.username.encode("utf8"), b"arif")
+    correct_password = secrets.compare_digest(credentials.password.encode("utf8"), b"12345")
+    if not (correct_username and correct_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect username or password",
+            headers={"WWW-Authenticate": "Basic"},
+        )
+    return credentials.username
+
+async def verify_username_match(username: str, request: Request):
+    """
+    Gatekeeper: Ensures the username in the URL matches the session username.
+    Used as a FastAPI dependency for protected routes.
+    """
+    logged_in_user = request.session.get("username")
+    
+    # If not logged in at all, or trying to access someone else's space
+    if not logged_in_user or username != logged_in_user:
+        if logged_in_user:
+            raise NotAuthenticatedException(redirect_url=f"/{logged_in_user}/dashboard")
+            
+        raise NotAuthenticatedException(redirect_url="/")
+        
+    # Also explicitly validate the token here so we catch expired sessions early
+    from core.auth import get_valid_token
+    if not get_valid_token(request):
+        raise NotAuthenticatedException(redirect_url="/")
+        
+    return username
 from core.config import (
     KEYCLOAK_URL, OR_HOSTNAME, OR_ADMIN_PASSWORD, OR_MANAGER_URL,
     DEFAULT_REALM, ASSIGN_ROLE_READ_ALARMS, ASSIGN_ROLE_READ_ASSETS,
@@ -93,6 +138,30 @@ def get_user_id_by_username(realm, username, admin_token):
             return res.json()[0]['id']
     except Exception as e:
         print(f"[USER] Lookup error: {e}")
+    return None
+
+def get_user_id_by_email(realm, email, admin_token):
+    url = f"{KEYCLOAK_URL}/admin/realms/{realm}/users"
+    params = {"email": email, "exact": True}
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    try:
+        res = requests.get(url, params=params, headers=headers)
+        if res.status_code == 200 and res.json():
+            return res.json()[0]['id']
+    except Exception as e:
+        print(f"[USER] Lookup error by email: {e}")
+    return None
+
+def get_username_by_email(realm, email, admin_token):
+    url = f"{KEYCLOAK_URL}/admin/realms/{realm}/users"
+    params = {"email": email, "exact": True}
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    try:
+        res = requests.get(url, params=params, headers=headers)
+        if res.status_code == 200 and res.json():
+            return res.json()[0]['username']
+    except Exception as e:
+        print(f"[USER] Lookup error by email: {e}")
     return None
 
 def assign_realm_roles(realm, user_id, role_names, admin_token):
@@ -205,12 +274,45 @@ def perform_auto_login_logic(request: Request, realm: str, username: str, passwo
             return False, "Could not find login form action"
             
         action_url = match.group(1).replace("&amp;", "&")
-        target_url = action_url
-        if f"https://{OR_HOSTNAME}/auth" in action_url:
-            target_url = action_url.replace(f"https://{OR_HOSTNAME}/auth", KEYCLOAK_URL)
-        elif f"http://{OR_HOSTNAME}/auth" in action_url:
-            target_url = action_url.replace(f"http://{OR_HOSTNAME}/auth", KEYCLOAK_URL)
-            
+        
+        # Robust URL Rewriting:
+        # Keycloak returns the public URL (e.g. https://<domain>/auth/...) or a relative one.
+        # We MUST force this request to go to the internal container (KEYCLOAK_URL) 
+        # so that the cookies in 'session' (which are associated with the internal host) are sent.
+        if "://" in action_url:
+            # Absolute URL: Strip scheme://host and prepend KEYCLOAK_URL
+            # This regex captures everything after the third slash: https://host/path -> path
+            path_match = re.search(r'^https?://[^/]+(/.*)$', action_url)
+            if path_match:
+                path = path_match.group(1)
+                # Fix double /auth/auth issue
+                if KEYCLOAK_URL.endswith('/auth') and path.startswith('/auth/'):
+                    path = path[5:]
+                target_url = KEYCLOAK_URL.rstrip('/') + path
+            else:
+                 # Fallback if regex fails (unlikely for valid absolute URLs)
+                target_url = action_url
+        else:
+            # Relative URL: Just prepend KEYCLOAK_URL
+             path = action_url
+             # Fix double /auth/auth issue
+             if KEYCLOAK_URL.endswith('/auth') and path.startswith('/auth/'):
+                 path = path[5:]
+             target_url = KEYCLOAK_URL.rstrip('/') + path
+
+        # Ensure we don't double-slash or miss a slash if needed
+        # (The logic above handles standard absolute/relative paths correctly)
+        
+        # print(f"[DEBUG] Login Action Rewrite: {action_url} -> {target_url}")
+
+        # CRITICAL FIX: Downgrade 'Secure' cookies for internal HTTP transport
+        # 'requests' will drop Secure cookies when sending to http://keycloak:8080.
+        # Since we are inside the internal Docker network, we must strip the Secure flag
+        # to ensure the session cookies are actually sent to Keycloak.
+        for cookie in session.cookies:
+            if cookie.secure:
+                cookie.secure = False
+
         payload = {"username": username, "password": password, "credentialId": ""}
         post_resp = session.post(target_url, data=payload, headers=headers, allow_redirects=False, verify=False)
         
@@ -229,7 +331,12 @@ def perform_auto_login_logic(request: Request, realm: str, username: str, passwo
             
             return True, session.cookies
         else:
-            return False, "Invalid username or password"
+            print(f"[DEBUG LOGIN] Keycloak returned status {post_resp.status_code}. Response text preview: {post_resp.text[:500]}")
+            if post_resp.status_code == 200 and "verify your email" in post_resp.text.lower():
+                return False, "Please verify your email address to activate your account before logging in."
+            elif post_resp.status_code == 200 and "update account information" in post_resp.text.lower():
+                return False, "Keycloak requires you to update your account information (e.g., missing email)."
+            return False, "Invalid username or password (or Keycloak is requiring an action we can't handle in Custom UI)"
     except Exception as e:
         print(f"[LOGIN] Auto-login logic error: {e}")
         return False, str(e)

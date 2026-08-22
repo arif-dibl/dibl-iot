@@ -1,12 +1,10 @@
-# OpenRemote v3 - Coolify Production Deployment (Option B: Custom HAProxy)
-# Uses Docker Compose configs to embed HAProxy config inline
-# Traefik handles SSL termination, HAProxy handles internal routing
+# DIBL_IOT with OpenRemote v4
 
 configs:
   haproxy-config:
     content: |
       global
-          log stdout format raw local0 notice
+          log stdout format raw local0 info
 
       defaults
           log global
@@ -22,26 +20,37 @@ configs:
 
       frontend http
           bind *:80
+          http-request set-header X-Forwarded-Proto https
+          http-request set-header X-Forwarded-Port 443
+          http-request set-header X-Forwarded-Host %[req.hdr(host)]
+          http-request set-header X-Real-IP %[src]
 
-          # Health endpoint for docker healthcheck
+          # Health endpoint for Docker healthcheck
           acl url_docker_health path /docker-health
           http-request set-log-level silent if url_docker_health
           http-request return status 200 if url_docker_health
 
-          # Route auth paths to Keycloak
+          # Keycloak Routing
           acl is_auth path_beg /auth
           use_backend keycloak_backend if is_auth
-
-          # Route realms paths to Keycloak
           acl is_realms path_beg /realms
           use_backend keycloak_backend if is_realms
-
-          # Route resources paths to Keycloak
           acl is_resources path_beg /resources
           use_backend keycloak_backend if is_resources
 
-          # Everything else goes to Manager
+          # HawkBit Routing
+          acl is_ota_ui path_beg /ota/ui
+          use_backend hawkbit_ui_backend if is_ota_ui
+          acl is_ota path_beg /ota
+          use_backend hawkbit_backend if is_ota
+
           default_backend manager_backend
+
+      # MQTT TLS Frontend with mTLS
+      frontend mqtt
+          bind *:8883 ssl crt /certs/mqtt-server-combined.pem ca-file /certs/ca.pem verify required
+          mode tcp
+          default_backend mqtt_backend
 
       backend manager_backend
           server manager manager:8080 resolvers docker_resolver init-addr none
@@ -49,16 +58,185 @@ configs:
       backend keycloak_backend
           server keycloak keycloak:8080 resolvers docker_resolver init-addr none
 
+      backend hawkbit_backend
+          server hawkbit hawkbit:8080 resolvers docker_resolver init-addr none
+
+      backend hawkbit_ui_backend
+          server hawkbit_ui hawkbit-simple-ui:8088 resolvers docker_resolver init-addr none
+
+      backend mqtt_backend
+          mode tcp
+          timeout tunnel 300s
+          option clitcpka
+          server manager manager:1883 resolvers docker_resolver init-addr none
+
+  mqtt-server-cert:
+    content: |
+      -----BEGIN CERTIFICATE-----
+      MIIF3jCCA8agAwIBAgIUZGZB5LJLkwyCai3Hy3iUWIbH+rswDQYJKoZIhvcNAQEL
+      BQAwZTELMAkGA1UEBhMCQkQxDjAMBgNVBAgMBURoYWthMQ4wDAYDVQQHDAVEaGFr
+      YTEXMBUGA1UECgwORHJpcElycmlnYXRpb24xDDAKBgNVBAsMA0lvVDEPMA0GA1UE
+      AwwGUm9vdENBMB4XDTI2MDczMDAzMjkzMVoXDTM2MDcyNzAzMjkzMVowczELMAkG
+      A1UEBhMCQkQxDjAMBgNVBAgMBURoYWthMQ4wDAYDVQQHDAVEaGFrYTEXMBUGA1UE
+      CgwORHJpcElycmlnYXRpb24xDDAKBgNVBAsMA0lvVDEdMBsGA1UEAwwUbWFzdGVy
+      LnNlbnNwYW5lbC5jb20wggIiMA0GCSqGSIb3DQEBAQUAA4ICDwAwggIKAoICAQCi
+      DbVAxGL9EOyCDinw+Ej1BxQn+oZeqYEz7KbsA7wI2atFDGhLqwYFEazJCoLcwRVT
+      nTG86Pl1So47GkeqshP6sSNNICn9SsQU3mYGoRiKqmQ1mdCPHIiZQJi7M5xNCUFu
+      LAlP1Ol0xov4Z7J7SeEPB+w1qC4nxpF3Ss8vDLEzFCxb+pHdvFD7JvjlvTrxFOm6
+      dgVnvdyMDQUtaao/vsLw1D1NCfidB3aVAhdZm6969i87lCaZHdCuHhCXjF+T38h9
+      eqvNvtY7o11mHQihJKEQWjw04N8c0c3MTWn09uGOp2XM9TKO1SwRHItpXYSFw6ic
+      wA2WGin0BAhtIFZ6+qpzwDK4cFA9tK2g4+zAJ7pu2ChfUJVWy7wqxMIr4rMvPvvB
+      4e1ZrJ4qg+Jo7TtNasEPj4HAmS7WhoKjJrZ7764L6uFfo8Rcw0k+PogVd5J9Nzxb
+      NaUu1XwPZ0ClUFuj5lwCa+lV91ujItB6Bh+4RxFXzh4pYadCsVmzjynEPiImbCTT
+      u+T/5X9RKt+Y/Mwy3IrF4Vg7jrkxv+SIa/rGar/ZL8JzVhggoDB7/AbMzYAq3jPT
+      Oa77Id4UThY46ZuEs6vuHsujbJoDRjN4gCA1dJGkeFAdgauGfWlJI5tCtFbEyfPN
+      o86vHDPNcq11RFlbX1q9newvBHZeZ1RbcwKY78qCvwIDAQABo3gwdjAfBgNVHREE
+      GDAWghRtYXN0ZXIuc2Vuc3BhbmVsLmNvbTATBgNVHSUEDDAKBggrBgEFBQcDATAd
+      BgNVHQ4EFgQU4/8JSNNSBJ4Eivbe8VpKJAKxAwowHwYDVR0jBBgwFoAUrIAORZaT
+      X9f8kfDAs7o4TUlcN+kwDQYJKoZIhvcNAQELBQADggIBACcA8V0qvhxkOxIt5+qY
+      vITsa/YbmAg6ejLFln8mFa/5zw1VjEpHkyZsECNArO7ubAz3ZzcFFxwkKDlPSNkF
+      2+x1znIjMBg95BEaLiPLf746bWtJY4/Awu2KJypOivJ0+9Ielmj1V+tFZeLCQNRX
+      TjpgoWEL1sCEQyFSSRWeE5dEERahqs1mfUNBeT4aK7Ekqcm+CvJqlIR2SVSnOk+s
+      KsVKdoGtjpmEOdeAvllnOecRLHxuyl2KGTUitqOI0iXHVcv9fBZGB1Zv0w+L91Od
+      Ke+XmSTV7I/4xv6ltKr4tBh3COuptI0xHy1+jXYTS9OsKA4sOxwERcBR8CHquPiE
+      WNUFLHGqzPP0l2Qto4DMK6hMrh9GVKXUbifpxdSbqj8R+/oQWCO3YhqIxzcLqwvs
+      QpJXXhTqTQIqxyZ6spqDxAD1DoVIgLCmpnlkpDUJXyKEOzo+JHFuKhsd8eO6we9h
+      WtHhkl8OrtDAckVdwzyvUKdn4mO/hjg6rarK8hHJq3/6Azea8cvEhqKWJZSYk3VN
+      +7uYCdHs+9pMHgTh6nNHZM+pucNIKssiEoBK5aXbpS/Q73ch+Dzq+/LXrpjl7c+T
+      N+XllH0ZuhjiDFkRqdYdRZsZQKmZ7SE/jX5inCUXfIRn5s6KIHQVmDZ2cHf7AOVn
+      LAKPzb9pglYaAk1+DrT3rXNN
+      -----END CERTIFICATE-----
+      -----BEGIN PRIVATE KEY-----
+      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
+      lmnnr24KU5QV4B230/iuyvUE3Qn8sw==
+      -----END PRIVATE KEY-----
+  mqtt-ca-cert:
+    content: |
+      -----BEGIN CERTIFICATE-----
+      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
+      ozIe0lUZjrSStMRoA8mV
+      -----END CERTIFICATE-----
+      -----BEGIN CERTIFICATE-----
+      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
+      BToysTyoUSKF9R3DdCVEYhlW8sgvAcE=
+      -----END CERTIFICATE-----
 volumes:
   proxy-data:
   manager-data:
   postgresql-data:
-
+  hawkbit-data:
+  hawkbit-artifact-data:
 
 services:
   postgresql:
-    restart: always
     image: openremote/postgresql:${POSTGRESQL_VERSION:-latest}
+    restart: always
     shm_size: 128mb
     volumes:
       - postgresql-data:/var/lib/postgresql/data
@@ -70,48 +248,63 @@ services:
       retries: 5
 
   keycloak:
-    restart: always
     image: openremote/keycloak:${KEYCLOAK_VERSION:-latest}
+    restart: always
     depends_on:
       postgresql:
         condition: service_healthy
     volumes:
       - ./deploy:/deployment
+    extra_hosts:
+      - "${OR_HOSTNAME}:host-gateway"
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:8080/auth/health/ready || curl -f http://localhost:8080/health/ready || exit 1" ]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
     environment:
       KEYCLOAK_ADMIN_PASSWORD: ${OR_ADMIN_PASSWORD:?Admin password required}
       KC_HOSTNAME: ${OR_HOSTNAME:?Hostname required}
+      KC_HEALTH_ENABLED: "true"
+      KC_LOG_LEVEL: "INFO"
       KC_HOSTNAME_PORT: ${OR_SSL_PORT:--1}
+      KC_PROXY_HEADERS: xforwarded
+      KC_HOSTNAME_STRICT: "false"
+      KC_HOSTNAME_STRICT_HTTPS: "false"
+      KC_HTTP_ENABLED: "true"
+      KEYCLOAK_ISSUER_BASE_URI: https://${OR_HOSTNAME}/auth
 
   manager:
-    restart: always
     image: openremote/manager:${MANAGER_VERSION:-latest}
+    restart: always
     depends_on:
       keycloak:
         condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -sf -o /dev/null http://localhost:8080/ || exit 1" ]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 60s
+    extra_hosts:
+      - "${OR_HOSTNAME}:host-gateway"
+    volumes:
+      - manager-data:/storage
+      - ./deploy/manager:/deployment
     environment:
       OR_HOSTNAME: ${OR_HOSTNAME:?Hostname required}
       OR_ADMIN_PASSWORD: ${OR_ADMIN_PASSWORD:?Admin password required}
       OR_SSL_PORT: ${OR_SSL_PORT:--1}
       OR_DEV_MODE: ${OR_DEV_MODE:-false}
       OR_METRICS_ENABLED: ${OR_METRICS_ENABLED:-true}
-      OR_SETUP_TYPE:
-      OR_SETUP_RUN_ON_RESTART:
-      OR_EMAIL_HOST:
-      OR_EMAIL_USER:
-      OR_EMAIL_PASSWORD:
-      OR_EMAIL_X_HEADERS:
-      OR_EMAIL_FROM:
-      OR_EMAIL_ADMIN:
-      OR_ADDITIONAL_HOSTNAMES:
-      OR_FORECAST_SOLAR_API_KEY:
-      OR_OPEN_WEATHER_API_APP_ID:
-      OR_SETUP_IMPORT_DEMO_AGENT_KNX:
-      OR_SETUP_IMPORT_DEMO_AGENT_VELBUS:
-    volumes:
-      - manager-data:/storage
- 
+      OR_DATA_POINTS_MAX_AGE_DAYS: 180
+      OR_KEYCLOAK_HOST: keycloak
+      OR_KEYCLOAK_PORT: 8080
+
   proxy:
-    image: openremote/proxy:${PROXY_VERSION:-latest}
+    image: openremote/proxy:${PROXY_VERSION:-2.9.15.1} # Working version
+
     restart: always
     depends_on:
       manager:
@@ -121,18 +314,27 @@ services:
     configs:
       - source: haproxy-config
         target: /data/proxy/haproxy.cfg
+      - source: mqtt-server-cert
+        target: /certs/mqtt-server-combined.pem
+      - source: mqtt-ca-cert
+        target: /certs/ca.pem
     volumes:
       - proxy-data:/deployment
     environment:
+      DISABLE_ACME: "true"
       HAPROXY_CONFIG: '/data/proxy/haproxy.cfg'
       DOMAINNAME: ${OR_HOSTNAME:?Hostname required}
-      DOMAINNAMES: ${OR_ADDITIONAL_HOSTNAMES:-}
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.openremote.rule=Host(`${OR_HOSTNAME}`)"
       - "traefik.http.routers.openremote.entrypoints=http,https"
       - "traefik.http.routers.openremote.tls=true"
       - "traefik.http.services.openremote.loadbalancer.server.port=80"
+      - "traefik.http.services.openremote.loadbalancer.server.scheme=http"
+      - "traefik.http.services.openremote.loadbalancer.healthcheck.path=/docker-health"
+      - "traefik.http.routers.openremote.priority=1"
+      - "traefik.http.middlewares.sslheader.headers.customrequestheaders.X-Forwarded-Proto=https"
+      - "traefik.http.routers.openremote.middlewares=sslheader"
 
   custom-ui:
     build:
@@ -142,6 +344,97 @@ services:
     depends_on:
       keycloak:
         condition: service_healthy
+    extra_hosts:
+      - "${OR_HOSTNAME}:host-gateway"
+    volumes:
+      - ./data:/app/data
+      - ./config:/app/config
     environment:
+      PYTHONUNBUFFERED: "1"
       OR_HOSTNAME: ${OR_HOSTNAME:?Hostname required}
       OR_ADMIN_PASSWORD: ${OR_ADMIN_PASSWORD:?Admin password required}
+      HAWKBIT_URL: http://hawkbit:8080/ota
+      HAWKBIT_USER: admin
+      HAWKBIT_PASSWORD: "admin"
+      SMTP_HOST: smtp.gmail.com
+      SMTP_PORT: 587
+      SMTP_USER: dibliot843@gmail.com
+      SMTP_PASS: ${SMTP_PASS:-}
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.customui.rule=Host(`${OR_CUSTOMUI_HOSTNAME}`)"
+      - "traefik.http.routers.customui.entrypoints=http,https"
+      - "traefik.http.routers.customui.tls=true"
+      - "traefik.http.services.customui.loadbalancer.server.port=5000"
+
+  # -------------------------
+  # HAWKBIT OTA UPDATE SERVICES
+  # -------------------------
+
+  # Dedicated PostgreSQL for HawkBit (isolated from OpenRemote DB)
+  hawkbitdb:
+    image: openremote/postgresql:${POSTGRESQL_VERSION:-latest}
+    restart: always
+    shm_size: 128mb
+    environment:
+      POSTGRES_DB: 'hawkbit'
+      POSTGRES_USER: ${HAWKBIT_DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${HAWKBIT_DB_PASSWORD:-postgres}
+    volumes:
+      - hawkbit-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d hawkbit" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # HawkBit Update Server (backend API)
+  hawkbit:
+    image: openremote/hawkbit-update-server:${HAWKBIT_VERSION:-latest}
+    restart: always
+    depends_on:
+      hawkbitdb:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    extra_hosts:
+      - "${OR_HOSTNAME}:host-gateway"
+    volumes:
+      - hawkbit-artifact-data:/opt/hawkbit/artifactrepo
+    environment:
+      LOGGING_LEVEL_ROOT: INFO
+      SERVER_SERVLET_CONTEXT_PATH: /ota
+      SERVER_FORWARD_HEADERS_STRATEGY: framework
+      SPRING_DATASOURCE_URL: jdbc:postgresql://hawkbitdb:5432/hawkbit
+      SPRING_DATASOURCE_USERNAME: ${HAWKBIT_DB_USER:-postgres}
+      SPRING_DATASOURCE_PASSWORD: ${HAWKBIT_DB_PASSWORD:-postgres}
+      SPRING_DATASOURCE_DRIVER_CLASS_NAME: org.postgresql.Driver
+      SPRING_JPA_DATABASE: POSTGRESQL
+      HAWKBIT_DMF_RABBITMQ_ENABLED: "false"
+      HAWKBIT_ARTIFACT_URL_PROTOCOLS_DOWNLOAD_HTTP_PORT: 443
+      HAWKBIT_ARTIFACT_URL_PROTOCOLS_DOWNLOAD_HTTP_PROTOCOL: https
+      SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_OIDC_CLIENT_ID: ${HAWKBIT_OIDC_CLIENT_ID:-hawkbit}
+      SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_OIDC_CLIENT_SECRET: ${HAWKBIT_OIDC_CLIENT_SECRET:-}
+      SPRING_SECURITY_OAUTH2_CLIENT_PROVIDER_OIDC_ISSUER_URI: https://${OR_HOSTNAME}/auth/realms/master
+      SPRING_SECURITY_OAUTH2_CLIENT_PROVIDER_OIDC_JWK_SET_URI: http://keycloak:8080/auth/realms/master/protocol/openid-connect/certs
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI: https://${OR_HOSTNAME}/auth/realms/master
+      SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI: http://keycloak:8080/auth/realms/master/protocol/openid-connect/certs
+      SPRING_SERVLET_MULTIPART_MAX_FILE_SIZE: 256MB
+      SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE: 256MB
+      HAWKBIT_SERVER_SECURITY_DOS_MAXARTIFACTSIZE: 268435456
+
+  # HawkBit Simple UI (web management dashboard)
+  hawkbit-simple-ui:
+    image: hawkbit/hawkbit-simple-ui:latest
+    restart: always
+    depends_on:
+      - hawkbit
+    extra_hosts:
+      - "${OR_HOSTNAME}:host-gateway"
+    environment:
+      HAWKBIT_SERVER_MGMTURL: https://${OR_HOSTNAME}/ota
+      SPRING_PROFILES_ACTIVE: simple-ui
+      SERVER_PORT: 8088
+      SERVER_SERVLET_CONTEXT_PATH: /ota/ui
+      SPRING_SERVLET_MULTIPART_MAX_FILE_SIZE: 256MB
+      SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE: 256MB

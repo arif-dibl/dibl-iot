@@ -2,7 +2,7 @@ async function loadAssets() {
     try {
         const grid = document.getElementById('assetsGrid');
 
-        const res = await fetch('/api/user/assets');
+        const res = await fetch(`${APP_PREFIX}/api/user/assets`);
         const data = await res.json();
 
         const assets = Array.isArray(data) ? data : (data.assets || []);
@@ -25,7 +25,7 @@ async function loadAssets() {
 
             return `
 <div class="card asset-card" style="cursor:pointer; position:relative; transition:transform 0.2s; display:flex; flex-direction:column; gap:0.75rem;"
-    onclick="location.href='/asset/${a.id}'">
+    onclick="location.href='${APP_PREFIX}/asset/${encodeURIComponent(a.name.replace(/\s+/g, '-'))}'">
 
     <!-- Row 1: Name and Edit -->
     <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -36,9 +36,8 @@ async function loadAssets() {
         </button>
     </div>
 
-    <!-- Row 2: Type and Status -->
+    <!-- Row 2: Status -->
     <div style="display:flex; align-items:center; gap:12px;">
-         <span style="background:var(--bg-light); padding:3px 10px; border-radius:12px; font-size:0.8rem; font-weight:600; color:#555;">${a.type}</span>
          <div style="display:flex; align-items:center; gap:6px; font-size:0.9rem; background:#f8f9fa; padding:3px 10px; border-radius:12px; border:1px solid #eee;">
             <span>${statusDot}</span>
             <span style="color:${statusColor}; font-weight:700;">${activityStatus}</span>
@@ -50,7 +49,7 @@ async function loadAssets() {
 
     <!-- Row 3: Actions (Show ID, Unlink) -->
     <div style="display:flex; justify-content:space-between; align-items:center;">
-        <span onclick="event.stopPropagation(); showIdModal('${a.id}')"
+        <span onclick="event.stopPropagation(); showIdModal('${a.id}', '${a.name.replace(/'/g, "\\'")}')"
             style="cursor:pointer; color:var(--primary); font-weight:600; font-size:0.9rem; border-bottom:1px dashed var(--primary);">
             Show ID
         </span>
@@ -69,9 +68,53 @@ async function loadAssets() {
 
 // Link Asset Modal
 function openLinkModal() { document.getElementById('linkAssetModal').classList.add('show'); }
+
 function closeLinkModal() {
+    if (typeof stopQRScanner === 'function') stopQRScanner();
     document.getElementById('linkAssetModal').classList.remove('show');
     document.getElementById('linkAssetId').value = '';
+}
+
+// QR Scanner Logic
+let html5QrcodeScanner = null;
+
+function toggleQRScanner() {
+    const reader = document.getElementById('qr-reader');
+    if (reader.style.display === 'none' || reader.style.display === '') {
+        startQRScanner();
+    } else {
+        stopQRScanner();
+    }
+}
+
+function startQRScanner() {
+    const reader = document.getElementById('qr-reader');
+    reader.style.display = 'block';
+
+    if (!html5QrcodeScanner) {
+        html5QrcodeScanner = new Html5QrcodeScanner(
+            "qr-reader",
+            { fps: 10, qrbox: { width: 250, height: 250 } },
+            false
+        );
+    }
+
+    html5QrcodeScanner.render((decodedText) => {
+        document.getElementById('linkAssetId').value = decodedText;
+        stopQRScanner();
+        toast("QR Code Scanned!");
+    }, () => {
+        // Ignore single frame parsing errors
+    });
+}
+
+function stopQRScanner() {
+    if (html5QrcodeScanner) {
+        html5QrcodeScanner.clear().catch(err => console.error("Scanner clear failed", err));
+        html5QrcodeScanner = null;
+    }
+    const reader = document.getElementById('qr-reader');
+    if (reader) reader.style.display = 'none';
 }
 
 // Edit Asset Modal
@@ -85,8 +128,27 @@ function closeEditModal() {
 }
 
 // Show ID Modal
-function showIdModal(id) {
+function showIdModal(id, name = 'IoT Device') {
     document.getElementById('displayAssetId').textContent = id;
+    
+    // Update Title
+    const titleEl = document.getElementById('showIdTitle');
+    if (titleEl) {
+        titleEl.textContent = `${name} ID`;
+    }
+    
+    // Generate QR Code
+    const qrContainer = document.getElementById('qrCodeContainer');
+    qrContainer.innerHTML = ''; // Clear previous QR code if any
+    new QRCode(qrContainer, {
+        text: id,
+        width: 150,
+        height: 150,
+        colorDark: "#000000",
+        colorLight: "#ffffff",
+        correctLevel: QRCode.CorrectLevel.H
+    });
+
     document.getElementById('showIdModal').classList.add('show');
 }
 function closeIdModal() {
@@ -94,11 +156,15 @@ function closeIdModal() {
 }
 function copyIdToClipboard() {
     const id = document.getElementById('displayAssetId').textContent;
-    navigator.clipboard.writeText(id).then(() => {
-        toast('ID copied to clipboard');
-    }).catch(() => {
-        toast('Failed to copy ID');
-    });
+    if (navigator.clipboard) {
+        navigator.clipboard.writeText(id).then(() => {
+            toast('ID copied to clipboard');
+        }).catch(() => {
+            toast('Failed to copy ID');
+        });
+    } else {
+        fallbackCopy(id);
+    }
 }
 
 async function updateAssetName() {
@@ -108,7 +174,7 @@ async function updateAssetName() {
     if (!newName) return toast("Name cannot be empty");
 
     try {
-        const res = await fetch(`/api/user/assets/${id}`, {
+        const res = await fetch(`${APP_PREFIX}/api/user/assets/${id}`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name: newName })
@@ -134,7 +200,7 @@ async function linkAsset() {
     if (!id) return toast('Please enter an ID');
 
     try {
-        const res = await fetch('/api/user/assets', {
+        const res = await fetch(`${APP_PREFIX}/api/user/assets`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ assetId: id })
@@ -158,7 +224,7 @@ async function unlinkAsset(id) {
     if (!confirm('Are you sure you want to unlink this asset? It will accept NO from your account.')) return;
 
     try {
-        const res = await fetch(`/api/user/assets/${id}`, { method: 'DELETE' });
+        const res = await fetch(`${APP_PREFIX}/api/user/assets/${id}`, { method: 'DELETE' });
         const data = await res.json();
 
         if (data.status === 'success') {

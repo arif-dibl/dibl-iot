@@ -32,7 +32,7 @@ function initDateTimePickers() {
     const endTimeInput = document.getElementById('endTime');
 
     const now = new Date();
-    const minDate = new Date(now.getTime() - (30 * 24 * 60 * 60 * 1000)); // 30 days ago
+    const minDate = new Date(now.getTime() - (180 * 24 * 60 * 60 * 1000)); // 180 days ago
     const defaultStart = new Date(now.getTime() - (24 * 60 * 60 * 1000)); // 24 hours ago
 
     // Format helpers
@@ -69,7 +69,7 @@ async function loadAssets() {
     select.innerHTML = '<option>Loading...</option>';
 
     try {
-        const res = await fetch('/api/user/assets');
+        const res = await fetch(`${APP_PREFIX}/api/user/assets`);
         const data = await res.json();
 
         if (data.error) {
@@ -115,14 +115,17 @@ async function loadAttributes(assetId) {
     }
 
     try {
-        const res = await fetch(`/api/asset/${assetId}`);
+        const res = await fetch(`${APP_PREFIX}/api/asset/${assetId}`);
         const asset = await res.json();
         const attrs = asset.attributes || {};
 
         select.innerHTML = '<option value="">Select group...</option>';
 
         // Only use actual attribute keys, do not expand JSON
-        Object.keys(attrs).sort().forEach(key => {
+        // Exclude timers, RuleTargets, and SystemData (not useful for history queries)
+        Object.keys(attrs).sort()
+            .filter(key => key !== 'RuleTargets' && !key.toLowerCase().startsWith('timer') && key.toLowerCase() !== 'systemdata')
+            .forEach(key => {
             const el = document.createElement('option');
             el.value = key;
             el.textContent = key;
@@ -307,13 +310,14 @@ function renderTable(data) {
                 Object.keys(val).sort().forEach(k => {
                     let v = val[k];
                     if (typeof v === 'object' && v !== null) v = JSON.stringify(v);
-                    displayVal += `<div><span class="val-key">${k}:</span> ${v}</div>`;
+                    displayVal += `<div><span class="val-key">${k}:</span> ${formatSensorValue(v, k, currentAttribute)}</div>`;
                 });
                 displayVal += '</div>';
             } else if (typeof val === 'boolean') {
                 displayVal = val ? '<span style="color:#27ae60;">✓ Yes</span>' : '<span style="color:#e74c3c;">✗ No</span>';
             } else {
-                displayVal = String(val);
+                const unit = currentSubAttribute ? getSensorUnit(currentSubAttribute, currentAttribute) : '';
+                displayVal = unit && !isNaN(Number(val)) ? `${val} ${unit}` : String(val);
             }
         } catch (e) {
             displayVal = String(pt.y);
@@ -403,7 +407,8 @@ function renderGraph(data) {
                             return context[0].label;
                         },
                         label: function (context) {
-                            return `Value: ${context.parsed.y}`;
+                            const unit = currentSubAttribute ? getSensorUnit(currentSubAttribute, currentAttribute) : '';
+                            return unit ? `Value: ${context.parsed.y} ${unit}` : `Value: ${context.parsed.y}`;
                         }
                     }
                 }
@@ -438,7 +443,7 @@ async function fetchDatapoints() {
     };
 
     try {
-        const res = await fetch('/api/debug/proxy', {
+        const res = await fetch(`${APP_PREFIX}/api/debug/proxy`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -513,7 +518,7 @@ async function exportDatapoints() {
     btn.disabled = true;
 
     try {
-        const res = await fetch('/api/debug/proxy', {
+        const res = await fetch(`${APP_PREFIX}/api/debug/proxy`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -563,22 +568,26 @@ function copyToClipboard() {
     const text = document.getElementById('responseOutput').textContent;
     const btn = document.getElementById('copyBtn');
 
-    navigator.clipboard.writeText(text).then(() => {
-        btn.classList.add('success');
-        const originalHtml = btn.innerHTML;
-        btn.innerHTML = `
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
-            Copied!
-        `;
+    if (navigator.clipboard) {
+        navigator.clipboard.writeText(text).then(() => {
+            btn.classList.add('success');
+            const originalHtml = btn.innerHTML;
+            btn.innerHTML = `
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                Copied!
+            `;
 
-        setTimeout(() => {
-            btn.classList.remove('success');
-            btn.innerHTML = originalHtml;
-        }, 2000);
-    }).catch(err => {
-        console.error('Could not copy text: ', err);
-        btn.textContent = "Error";
-    });
+            setTimeout(() => {
+                btn.classList.remove('success');
+                btn.innerHTML = originalHtml;
+            }, 2000);
+        }).catch(err => {
+            console.error('Could not copy text: ', err);
+            btn.textContent = "Error";
+        });
+    } else {
+        fallbackCopy(text);
+    }
 }
 
 function resetCopyButton() {

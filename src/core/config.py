@@ -9,6 +9,11 @@ OR_MANAGER_URL = os.getenv("OR_MANAGER_URL", "http://manager:8080")
 KEYCLOAK_URL = os.getenv("KEYCLOAK_URL", "http://keycloak:8080/auth")
 
 # -------------------------
+# APPLICATION PREFIX (for reverse proxy subpath routing)
+# -------------------------
+APP_PREFIX = os.environ.get('APP_PREFIX', '')  # Empty for local dev, '/customui' for production
+
+# -------------------------
 # PATH CONFIGURATION
 # -------------------------
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -19,7 +24,6 @@ DATA_DIR = os.path.join(BASE_DIR, "data")
 DEFAULT_REALM = "dibl-iot"
 PREFS_FILE = os.path.join(DATA_DIR, "user_preferences.json")
 FRIENDLY_NAMES_FILE = os.path.join(CONFIG_DIR, "friendly_names.json")
-IGNORED_USERS_FILE = os.path.join(CONFIG_DIR, "ignored_users.json")
 
 # -------------------------
 # ROLE CONFIGURATION

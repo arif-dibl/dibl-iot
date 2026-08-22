@@ -5,12 +5,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>DIBL IOT - Sign Up</title>
-    <link rel="icon" type="image/png" href="{{ url_for('static', path='images/favicon.png') }}">
-    <link rel="shortcut icon" type="image/png" href="{{ url_for('static', path='images/favicon.png') }}">
-    <link rel="stylesheet" href="{{ url_for('static', path='css/common.css') }}?v=2">
+    <link rel="icon" type="image/png" href="{{ prefix }}/static/images/favicon.png">
+    <link rel="shortcut icon" type="image/png" href="{{ prefix }}/static/images/favicon.png">
+    <link rel="stylesheet" href="{{ prefix }}/static/css/common.css?v=2">
     <!-- Load new split auth styles -->
-    <link rel="stylesheet" href="{{ url_for('static', path='css/auth.css') }}?v=2">
-    <link rel="stylesheet" href="{{ url_for('static', path='css/split_auth.css') }}?v=2">
+    <link rel="stylesheet" href="{{ prefix }}/static/css/auth.css?v=2">
+    <link rel="stylesheet" href="{{ prefix }}/static/css/split_auth.css?v=2">
 </head>
 
 <body>
@@ -26,7 +26,8 @@
                 <ul class="info-features">
                     <li>Connect devices easily</li>
                     <li>Your personal dashboard</li>
-                    <li>Get alerts on your phone</li>
+                    <li>Real-time Data Monitoring</li>
+                    <li>Smart Automated Irrigation</li>
                     <li>Works day and night</li>
                 </ul>
                 <div class="info-links">
@@ -42,21 +43,19 @@
         <div class="form-panel">
             <div class="auth-wrapper">
                 <div class="brand-logo">
-                    <img src="{{ url_for('static', path='images/logo.png') }}" alt="DIBL IoT">
+                    <img src="{{ prefix }}/static/images/logo.png" alt="DIBL IoT">
                 </div>
-                <h1 class="branding-title">DIBL IOT</h1>
+                <h1 class="branding-title" style="display:none;">DIBL IOT</h1>
                 <h2 class="auth-title">Create Account</h2>
                 <p class="auth-subtitle">Join us to start managing your devices</p>
 
                 {% if error %}
                 <div class="alert alert-error">{{ error }}</div>
                 {% endif %}
-                {% if success %}
-                <div class="alert alert-success">{{ success }}</div>
-                {% endif %}
+
 
                 <div id="signup-form">
-                    <form action="/signup" method="POST">
+                    <form action="{{ prefix }}/signup" method="POST">
                         <input type="hidden" name="realm" value="{{ realm }}">
                         <div class="form-group">
                             <label for="signup-username">Username</label>
@@ -69,8 +68,11 @@
                         </div>
                         <div class="form-group">
                             <label for="signup-password">Password</label>
-                            <input type="password" id="signup-password" name="password" required
-                                placeholder="Create a strong password">
+                            <div class="password-wrapper">
+                                <input type="password" id="signup-password" name="password" required
+                                    placeholder="Create a strong password">
+                                <button type="button" id="toggleSignupPassword" class="toggle-password">Show</button>
+                            </div>
                         </div>
                         <div class="form-group checkbox-group">
                             <input type="checkbox" id="terms-checkbox" name="terms" required
@@ -82,7 +84,7 @@
                         <button type="submit">Sign Up</button>
                     </form>
                     <div class="toggle-link">
-                        Already have an account? <a href="/">Sign In</a>
+                        Already have an account? <a href="{{ prefix }}/">Sign In</a>
                     </div>
                 </div>
             </div>
@@ -98,7 +100,7 @@
         </div>
     </div>
 
-    <script src="{{ url_for('static', path='js/auth.js') }}?v=2"></script>
+    <script src="{{ prefix }}/static/js/auth.js?v=2"></script>
 </body>
 
 </html>

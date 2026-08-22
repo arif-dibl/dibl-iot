@@ -2,7 +2,7 @@ let userProfile = null;
 
 async function loadProfile() {
     try {
-        const res = await fetch('/api/user/profile');
+        const res = await fetch(`${APP_PREFIX}/api/user/profile`);
         const data = await res.json();
 
         if (data.error) {
@@ -42,7 +42,7 @@ document.getElementById('profile-form').addEventListener('submit', async (e) => 
     };
 
     try {
-        const res = await fetch('/api/user/profile', {
+        const res = await fetch(`${APP_PREFIX}/api/user/profile`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(updatedProfile)
@@ -84,7 +84,7 @@ document.getElementById('password-form').addEventListener('submit', async (e) =>
     }
 
     try {
-        const res = await fetch('/api/user/change-password', {
+        const res = await fetch(`${APP_PREFIX}/api/user/change-password`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ currentPassword: currentPassword, password: newPassword })
@@ -96,7 +96,7 @@ document.getElementById('password-form').addEventListener('submit', async (e) =>
             document.getElementById('currentPassword').value = '';
             document.getElementById('newPassword').value = '';
             document.getElementById('confirmPassword').value = '';
-            setTimeout(() => window.location.href = '/logout', 2000);
+            setTimeout(() => window.location.href = `${APP_PREFIX}/logout`, 2000);
         } else {
             toast('Error: ' + (data.error || 'Unknown error'));
         }
@@ -108,7 +108,7 @@ document.getElementById('password-form').addEventListener('submit', async (e) =>
 
 async function loadLinkedUsers() {
     try {
-        const res = await fetch('/api/user/asset-partners');
+        const res = await fetch(`${APP_PREFIX}/api/user/asset-partners`);
         const data = await res.json();
 
         if (data) {
@@ -116,12 +116,17 @@ async function loadLinkedUsers() {
             document.getElementById('linked-users-loading').style.display = 'none';
             const list = document.getElementById('linked-users-list');
 
-            if (data.length === 0) {
+            const filteredData = data.map(item => ({
+                ...item,
+                users: item.users.filter(u => !u.startsWith('service-account-ps-'))
+            })).filter(item => item.users.length > 0);
+
+            if (filteredData.length === 0) {
                 list.innerHTML = '<div style="color:var(--text-muted); font-style:italic;">No linked users found.</div>';
                 return;
             }
 
-            list.innerHTML = data.map(item => `
+            list.innerHTML = filteredData.map(item => `
                 <div style="background:#f8f9fa; border:1px solid #eee; border-radius:8px; padding:1rem;">
                     <div style="font-weight:700; color:var(--primary); margin-bottom:0.8rem; font-size:0.95rem; border-bottom:1px dashed #ddd; padding-bottom:0.5rem;">
                         ${item.assetName}

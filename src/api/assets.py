@@ -1,22 +1,25 @@
 import requests
 import json
 import base64
+import threading
+import time
 from fastapi import APIRouter, Request
 from core.config import OR_MANAGER_URL, DEFAULT_REALM
 from core.auth import get_valid_token, get_admin_token
 from core.utils import load_preferences, save_preferences
+from core.hawkbit import sync_assets_to_hawkbit
 
 router = APIRouter(prefix="/api", tags=["assets"])
 
 @router.get("/user/preferences")
-async def get_preferences(request: Request):
+async def get_preferences(username: str, request: Request):
     user_id = request.session.get("user_id")
     if not user_id: return {}
     prefs = load_preferences()
     return prefs.get(user_id, {})
 
 @router.get("/friendly-names")
-async def get_friendly_names_api():
+async def get_friendly_names_api(username: str):
     try:
         from core.config import FRIENDLY_NAMES_FILE
         import os
@@ -28,7 +31,7 @@ async def get_friendly_names_api():
     return {"attributes": {}, "keys": {}}
 
 @router.post("/user/preferences/pin")
-async def pin_attribute(request: Request, payload: dict):
+async def pin_attribute(username: str, request: Request, payload: dict):
     user_id = request.session.get("user_id")
     if not user_id: return {"status": "error", "message": "Not logged in"}
     
@@ -61,7 +64,7 @@ async def pin_attribute(request: Request, payload: dict):
     return {"status": "success", "pinned": not exists}
 
 @router.post("/user/preferences/pin/rename")
-async def rename_pin(request: Request, payload: dict):
+async def rename_pin(username: str, request: Request, payload: dict):
     user_id = request.session.get("user_id")
     if not user_id: return {"status": "error", "message": "Not logged in"}
     
@@ -86,8 +89,42 @@ async def rename_pin(request: Request, payload: dict):
             return {"status": "success"}
     return {"status": "error", "message": "Pin not found"}
 
+@router.post("/user/preferences/highlight")
+async def toggle_highlight(username: str, request: Request, payload: dict):
+    """Toggle a pinned timer's 'highlighted' state for the dashboard Highlights section."""
+    user_id = request.session.get("user_id")
+    if not user_id: return {"status": "error", "message": "Not logged in"}
+    
+    asset_id = payload.get("assetId")
+    attr_name = payload.get("attributeName")
+    if not asset_id or not attr_name: return {"status": "error", "message": "Missing fields"}
+    
+    prefs = load_preferences()
+    if user_id not in prefs: prefs[user_id] = {}
+    if "highlighted_timers" not in prefs[user_id]: prefs[user_id]["highlighted_timers"] = []
+    
+    hl_list = prefs[user_id]["highlighted_timers"]
+    hl_key = f"{asset_id}__{attr_name}"
+    
+    if hl_key in hl_list:
+        hl_list.remove(hl_key)
+        save_preferences(prefs)
+        return {"status": "success", "highlighted": False}
+    else:
+        hl_list.append(hl_key)
+        save_preferences(prefs)
+        return {"status": "success", "highlighted": True}
+
+@router.get("/user/preferences/highlights")
+async def get_highlights(username: str, request: Request):
+    """Get the list of highlighted timer keys for the current user."""
+    user_id = request.session.get("user_id")
+    if not user_id: return []
+    prefs = load_preferences()
+    return prefs.get(user_id, {}).get("highlighted_timers", [])
+
 @router.get("/user/dashboard/widgets")
-async def get_dashboard_widgets(request: Request):
+async def get_dashboard_widgets(username: str, request: Request):
     realm = request.session.get("realm", DEFAULT_REALM)
     user_id = request.session.get("user_id")
     access_token = get_valid_token(request)
@@ -152,7 +189,7 @@ async def get_dashboard_widgets(request: Request):
     return widgets
 
 @router.get("/user/assets")
-async def get_user_assets(request: Request):
+async def get_user_assets(username: str, request: Request):
     realm = request.session.get("realm", DEFAULT_REALM)
     access_token = get_valid_token(request)
     if not access_token: return []
@@ -184,8 +221,8 @@ async def get_user_assets(request: Request):
                         val = v["value"]
                         ts = v.get("timestamp")
                         
-                        # Inject timestamp for Rules and Timers
-                        if k == "RuleTargets" or k.startswith("Timer"):
+                        # Inject timestamp for Timers only
+                        if k.startswith("Timer"):
                             if isinstance(val, str):
                                 try:
                                     parsed = json.loads(val)
@@ -199,10 +236,21 @@ async def get_user_assets(request: Request):
 
                         flat_attrs[k] = val
                         
-                        # MoistureData for Activity Detection
-                        if ts and k == "MoistureData":
-                            if last_activity_ts is None or ts > last_activity_ts:
-                                last_activity_ts = ts
+                        # Activity Detection: use the latest timestamp from EnvData or SystemData
+                        # AND ensure it's not just placeholder data (all '--')
+                        if ts and k in ("EnvData", "SystemData"):
+                            has_real_data = False
+                            if isinstance(val, dict):
+                                for sub_val in val.values():
+                                    if sub_val not in [None, "", "--"]:
+                                        has_real_data = True
+                                        break
+                            elif val not in [None, "", "--"]:
+                                has_real_data = True
+
+                            if has_real_data:
+                                if last_activity_ts is None or ts > last_activity_ts:
+                                    last_activity_ts = ts
                     else:
                         flat_attrs[k] = v
             
@@ -219,13 +267,21 @@ async def get_user_assets(request: Request):
                 "location": loc,
                 "lastActivityTimestamp": last_activity_ts
             })
+        # Sync assets to HawkBit OTA in background (non-blocking)
+        if final_assets:
+            threading.Thread(
+                target=sync_assets_to_hawkbit,
+                args=(final_assets,),
+                daemon=True
+            ).start()
+
         return {"assets": final_assets}
     except Exception as e:
         print(f"[API] Error: {e}")
         return {"assets": [], "error": str(e)}
 
 @router.get("/asset/{id}")
-async def get_single_asset(request: Request, id: str):
+async def get_single_asset(username: str, request: Request, id: str):
     realm = request.session.get("realm", DEFAULT_REALM)
     access_token = get_valid_token(request)
     if not access_token: return {}
@@ -242,8 +298,8 @@ async def get_single_asset(request: Request, id: str):
                     val = v["value"]
                     ts = v.get("timestamp")
 
-                    # Inject timestamp for Rules and Timers
-                    if k == "RuleTargets" or k.startswith("Timer"):
+                    # Inject timestamp for Timers only
+                    if k.startswith("Timer"):
                         if isinstance(val, str):
                             try:
                                 parsed = json.loads(val)
@@ -257,10 +313,21 @@ async def get_single_asset(request: Request, id: str):
 
                     flat_attrs[k] = val
 
-                    # MoistureData for Activity Detection per user request
-                    if ts and k == "MoistureData":
-                        if last_activity_ts is None or ts > last_activity_ts:
-                            last_activity_ts = ts
+                    # Activity Detection: use the latest timestamp from EnvData or SystemData
+                    # AND ensure it's not just placeholder data (all '--')
+                    if ts and k in ("EnvData", "SystemData"):
+                        has_real_data = False
+                        if isinstance(val, dict):
+                            for sub_val in val.values():
+                                if sub_val not in [None, "", "--"]:
+                                    has_real_data = True
+                                    break
+                        elif val not in [None, "", "--"]:
+                            has_real_data = True
+
+                        if has_real_data:
+                            if last_activity_ts is None or ts > last_activity_ts:
+                                last_activity_ts = ts
                 else:
                     flat_attrs[k] = v
         return {
@@ -273,7 +340,7 @@ async def get_single_asset(request: Request, id: str):
     return {}
 
 @router.post("/asset/{asset_id}/attribute/{attr_name}")
-async def update_asset_attribute_api(request: Request, asset_id: str, attr_name: str, payload: dict):
+async def update_asset_attribute_api(username: str, request: Request, asset_id: str, attr_name: str, payload: dict):
     realm = request.session.get("realm", DEFAULT_REALM)
     access_token = get_valid_token(request)
     if not access_token: return {"status": "error", "message": "Not authenticated"}
@@ -288,7 +355,7 @@ async def update_asset_attribute_api(request: Request, asset_id: str, attr_name:
         return {"status": "error", "message": str(e)}
 
 @router.post("/user/assets")
-async def link_user_asset_api(request: Request, payload: dict):
+async def link_user_asset_api(username: str, request: Request, payload: dict):
     realm = request.session.get("realm", DEFAULT_REALM)
     user_id = request.session.get("user_id")
     asset_id = payload.get("assetId")
@@ -300,12 +367,35 @@ async def link_user_asset_api(request: Request, payload: dict):
     body = [{"id": {"realm": realm, "userId": user_id, "assetId": asset_id}}]
     try:
         res = requests.post(link_url, json=body, headers=headers)
-        return {"status": "success"} if res.status_code in [200, 204] else {"status": "error", "message": f"OR API Error: {res.status_code}"}
+        if res.status_code in [200, 204]:
+            # Sync newly linked asset to HawkBit in background
+            # Use admin_token (already fetched above) since Request is not thread-safe
+            _admin_token = admin_token
+            _realm = realm
+            _asset_id = asset_id
+            def _sync_linked_asset():
+                try:
+                    asset_headers = {"Authorization": f"Bearer {_admin_token}"}
+                    asset_res = requests.get(
+                        f"{OR_MANAGER_URL}/api/{_realm}/asset/{_asset_id}",
+                        headers=asset_headers
+                    )
+                    if asset_res.status_code == 200:
+                        a = asset_res.json()
+                        sync_assets_to_hawkbit([{
+                            "id": a["id"],
+                            "type": a.get("type", "Asset")
+                        }])
+                except Exception as e:
+                    print(f"[HAWKBIT] Link sync error: {e}")
+            threading.Thread(target=_sync_linked_asset, daemon=True).start()
+            return {"status": "success"}
+        return {"status": "error", "message": f"OR API Error: {res.status_code}"}
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
 @router.put("/user/assets/{asset_id}")
-async def update_user_asset_api(request: Request, asset_id: str, payload: dict):
+async def update_user_asset_api(username: str, request: Request, asset_id: str, payload: dict):
     realm = request.session.get("realm", DEFAULT_REALM)
     access_token = get_valid_token(request)
     if not access_token: return {"status": "error", "message": "Unauthorized"}
@@ -321,7 +411,7 @@ async def update_user_asset_api(request: Request, asset_id: str, payload: dict):
         return {"status": "error", "message": str(e)}
 
 @router.delete("/user/assets/{asset_id}")
-async def unlink_user_asset_api(request: Request, asset_id: str):
+async def unlink_user_asset_api(username: str, request: Request, asset_id: str):
     realm = request.session.get("realm", DEFAULT_REALM)
     user_id = request.session.get("user_id")
     if not user_id or not asset_id: return {"status": "error"}
@@ -341,4 +431,112 @@ async def unlink_user_asset_api(request: Request, asset_id: str):
                 
         return {"status": "success"} if res.status_code in [200, 204] else {"status": "error", "message": f"OR API Error: {res.status_code}"}
     except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+@router.post("/user/provision-device")
+async def provision_device(username: str, request: Request, payload: dict):
+    """
+    Provision a new IoT device via BLE setup.
+    Creates the asset in OpenRemote and links it to the user.
+    """
+    realm = request.session.get("realm", DEFAULT_REALM)
+    user_id = request.session.get("user_id")
+    access_token = get_valid_token(request)
+    if not user_id or not access_token:
+        return {"status": "error", "message": "Not authenticated"}
+
+    device_name = payload.get("name", "DIBL Device")
+    device_type = payload.get("type", "sens")
+    device_id = payload.get("id", "")
+    wifi_ssid = payload.get("wifi_ssid", "")
+    wifi_password = payload.get("wifi_password", "")
+
+    if not device_id:
+        return {"status": "error", "message": "Missing device ID"}
+
+    try:
+        # 1. Create asset in OpenRemote using the admin token
+        admin_token = get_admin_token(realm)
+        if not admin_token:
+            return {"status": "error", "message": "Could not get admin token"}
+
+        headers = {
+            "Authorization": f"Bearer {admin_token}",
+            "Content-Type": "application/json"
+        }
+
+        asset_type_map = {
+            "farmhub": "FarmHub",
+            "flite": "Flite",
+            "sens": "Sensor",
+            "slevel": "SoilLevel",
+            "slite": "SoilLite",
+            "smoist": "SoilMoisture",
+            "valve": "ValveController",
+            "switch": "Switch"
+        }
+        or_asset_type = asset_type_map.get(device_type, "Sensor")
+
+        # Build initial attributes for the new asset
+        attributes = {
+            "EnvData": {},
+            "RelayData": {},
+            "SystemData": {
+                "firmware": payload.get("firmware", "1.0.0"),
+                "bleId": device_id,
+                "provisionedVia": "ble",
+                "provisionedAt": int(time.time() * 1000)
+            }
+        }
+
+        if wifi_ssid:
+            attributes["SystemData"]["wifiSsid"] = wifi_ssid
+
+        asset_data = {
+            "name": device_name,
+            "type": or_asset_type,
+            "attributes": attributes
+        }
+
+        # 2. Create the asset via OpenRemote Manager API
+        create_url = f"{OR_MANAGER_URL}/api/{realm}/asset"
+        create_res = requests.post(create_url, json=asset_data, headers=headers, verify=False)
+        if create_res.status_code not in [200, 201]:
+            return {"status": "error", "message": f"Failed to create asset: {create_res.status_code} {create_res.text}"}
+
+        created_asset = create_res.json()
+        asset_id = created_asset.get("id")
+
+        if not asset_id:
+            return {"status": "error", "message": "Asset created but no ID returned"}
+
+        # 3. Link the asset to the user
+        link_url = f"{OR_MANAGER_URL}/api/master/asset/user/link"
+        link_body = [{"id": {"realm": realm, "userId": user_id, "assetId": asset_id}}]
+        link_res = requests.post(link_url, json=link_body, headers=headers, verify=False)
+        if link_res.status_code not in [200, 204]:
+            # Asset created but linking failed — still return success so user can link manually
+            print(f"[PROVISION] Asset {asset_id} created but link failed: {link_res.status_code}")
+
+        # 4. Sync to HawkBit in background
+        try:
+            from core.hawkbit import sync_assets_to_hawkbit
+            import threading
+            threading.Thread(
+                target=sync_assets_to_hawkbit,
+                args=([{"id": asset_id, "type": or_asset_type}],),
+                daemon=True
+            ).start()
+        except Exception as e:
+            print(f"[PROVISION] HawkBit sync error: {e}")
+
+        return {
+            "status": "success",
+            "assetId": asset_id,
+            "name": device_name,
+            "message": f"Device '{device_name}' provisioned and linked successfully"
+        }
+
+    except Exception as e:
+        print(f"[PROVISION] Error: {e}")
         return {"status": "error", "message": str(e)}

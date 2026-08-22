@@ -9,18 +9,39 @@ async function fetchFriendlyNames() {
         if (cached) {
             const { data, timestamp } = JSON.parse(cached);
             if (Date.now() - timestamp < FRIENDLY_NAMES_CACHE_TTL) {
-                friendlyNames = data;
-                return;
+                // Only use cache if it actually has keys
+                if (data && data.keys && Object.keys(data.keys).length > 0) {
+                    friendlyNames = data;
+                    console.log('[FriendlyNames] Loaded from cache, keys:', Object.keys(data.keys).length);
+                    return;
+                } else {
+                    // Stale/empty cache - discard and re-fetch
+                    sessionStorage.removeItem(FRIENDLY_NAMES_CACHE_KEY);
+                    console.log('[FriendlyNames] Cache was empty/invalid, re-fetching');
+                }
             }
         }
 
-        const res = await fetch('/api/friendly-names');
-        friendlyNames = await res.json();
+        // Use BASE_PREFIX (public endpoint, no auth required)
+        const prefix = typeof BASE_PREFIX !== 'undefined' ? BASE_PREFIX : APP_PREFIX;
+        const res = await fetch(`${prefix}/api/friendly-names`);
+        if (!res.ok) {
+            console.error('[FriendlyNames] API returned', res.status);
+            return;
+        }
+        const data = await res.json();
+        console.log('[FriendlyNames] API response:', data);
 
-        sessionStorage.setItem(FRIENDLY_NAMES_CACHE_KEY, JSON.stringify({
-            data: friendlyNames,
-            timestamp: Date.now()
-        }));
+        if (data && data.keys && Object.keys(data.keys).length > 0) {
+            friendlyNames = data;
+            sessionStorage.setItem(FRIENDLY_NAMES_CACHE_KEY, JSON.stringify({
+                data: friendlyNames,
+                timestamp: Date.now()
+            }));
+            console.log('[FriendlyNames] Loaded from API, keys:', Object.keys(data.keys).length);
+        } else {
+            console.warn('[FriendlyNames] API returned empty data:', data);
+        }
     } catch (e) {
         console.error('Failed to load friendly names:', e);
     }
@@ -28,7 +49,9 @@ async function fetchFriendlyNames() {
 
 function getFriendlyLabel(key, isAttribute = false) {
     if (!key) return '';
-    const map = isAttribute ? friendlyNames.attributes : friendlyNames.keys;
+    const map = isAttribute
+        ? (friendlyNames && friendlyNames.attributes ? friendlyNames.attributes : {})
+        : (friendlyNames && friendlyNames.keys ? friendlyNames.keys : {});
 
     if (map[key]) return map[key];
 
@@ -41,6 +64,62 @@ function getFriendlyLabel(key, isAttribute = false) {
     if (/^m(\d+)?$/i.test(key)) return key.replace(/m/i, 'Moisture');
     if (/^r(\d+)?$/i.test(key)) return key.replace(/r/i, 'Switch');
     return key;
+}
+
+/**
+ * Returns the measurement unit for a sensor key based on its parent attribute.
+ * @param {string} key - The sensor key (e.g. 't1', 'h', 'm2', 'n1', 'ec1', 'ph1')
+ * @param {string} attributeName - Parent attribute name (EnvData, MoistureData, NPKData)
+ * @returns {string} The unit string, or '' if unknown
+ */
+function getSensorUnit(key, attributeName) {
+    if (!key) return '';
+    const k = key.replace(/[0-9]/g, '').toLowerCase();
+    const attr = (attributeName || '').toLowerCase();
+
+    if (attr === 'envdata') {
+        if (k === 't' || k === 'temp' || k === 'temperature') return '°C';
+        if (k === 'h' || k === 'hum' || k === 'humidity') return '%RH';
+        if (k === 'l' || k === 'light') return '%';
+    } else if (attr === 'moisturedata') {
+        if (k === 'm' || k === 'moisture') return '%RH';
+    } else if (attr === 'npkdata') {
+        if (k === 'm' || k === 'moisture') return '%RH';
+        if (k === 't' || k === 'temp' || k === 'temperature') return '°C';
+        if (k === 'ec') return 'µS/cm';
+        if (k === 'ph') return '';
+        if (k === 'n' || k === 'nitrogen' || k === 'p' || k === 'phosphorus' || k === 'k' || k === 'potassium') return 'mg/kg';
+    }
+
+    // Fallback: try to guess from key alone
+    if (k === 't' || k === 'temp' || k === 'temperature') return '°C';
+    if (k === 'h' || k === 'hum' || k === 'humidity') return '%RH';
+    if (k === 'l' || k === 'light') return '%';
+    if (k === 'm' || k === 'moisture') return '%RH';
+    if (k === 'ec') return 'µS/cm';
+    if (k === 'n' || k === 'nitrogen' || k === 'p' || k === 'phosphorus' || k === 'k' || k === 'potassium') return 'mg/kg';
+
+    return '';
+}
+
+/**
+ * Formats a sensor value with its unit.
+ * Returns '--' for empty/placeholder values, appends unit for numeric values.
+ * @param {*} value - The raw sensor value
+ * @param {string} key - The sensor key
+ * @param {string} attributeName - Parent attribute name
+ * @returns {string} Formatted value string
+ */
+function formatSensorValue(value, key, attributeName) {
+    if (value === '' || value === '--' || value === null || value === undefined) return '--';
+    const unit = getSensorUnit(key, attributeName);
+    if (!unit) return String(value);
+    // Only append unit if the value looks numeric
+    const num = Number(value);
+    if (!isNaN(num) && String(value).trim() !== '') {
+        return `${value} ${unit}`;
+    }
+    return String(value);
 }
 
 function isBooleanLike(val) {
@@ -69,11 +148,16 @@ function timeAgo(dateOrTimestamp) {
     if (minutes < 60) return `${minutes}m ago`;
     const hours = Math.floor(minutes / 60);
     if (hours < 24) return `${hours}h ago`;
-    return date.toLocaleDateString();
+    const days = Math.floor(hours / 24);
+    if (days < 30) return `${days}d ago`;
+    const months = Math.floor(days / 30);
+    if (months < 12) return `${months}mo ago`;
+    const years = Math.floor(days / 365);
+    return `${years}y ago`;
 }
 
 
-const OFFLINE_TIMEOUT_MS = 5000;
+const OFFLINE_TIMEOUT_MS = 10000;
 
 function getAssetStatus(lastActivityTimestamp) {
     if (!lastActivityTimestamp) {
@@ -89,6 +173,22 @@ function getAssetStatus(lastActivityTimestamp) {
     }
 }
 
+function fallbackCopy(text) {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    try {
+        document.execCommand('copy');
+        toast('Copied!');
+    } catch {
+        toast('Failed to copy');
+    }
+    document.body.removeChild(textarea);
+}
+
 function toast(msg) {
     const div = document.createElement('div');
     div.style.cssText = 'position:fixed;bottom:20px;right:20px;background:#333;color:white;padding:12px 24px;border-radius:8px;z-index:99999;animation:fadeIn 0.3s;';
@@ -101,7 +201,14 @@ function toast(msg) {
     }, 3000);
 }
 
-fetchFriendlyNames().catch(() => { });
+let _friendlyNamesPromise = null;
+function ensureFriendlyNames() {
+    if (!_friendlyNamesPromise) {
+        _friendlyNamesPromise = fetchFriendlyNames().catch(() => { });
+    }
+    return _friendlyNamesPromise;
+}
+ensureFriendlyNames();
 
 function clearDiblCache() {
     sessionStorage.removeItem(FRIENDLY_NAMES_CACHE_KEY);
@@ -127,7 +234,7 @@ async function pinWidget(assetId, attrName, key, defaultName) {
 
         if (key) payload.key = key;
 
-        const res = await fetch('/api/user/preferences/pin', {
+        const res = await fetch(`${APP_PREFIX}/api/user/preferences/pin`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
@@ -144,3 +251,29 @@ async function pinWidget(assetId, attrName, key, defaultName) {
         toast('Action failed');
     }
 }
+
+// ── Smart Navbar: hide on scroll-up, show on scroll-down (mobile only) ──
+(function () {
+    const MOBILE_QUERY = '(max-width: 1024px)';
+    let lastScrollY = window.scrollY;
+
+    window.addEventListener('scroll', function () {
+        // Re-check on every scroll so orientation changes are handled correctly
+        if (!window.matchMedia(MOBILE_QUERY).matches) return;
+
+        const navbar = document.querySelector('.top-nav');
+        if (!navbar) return;
+
+        const currentScrollY = window.scrollY;
+
+        if (currentScrollY > lastScrollY && currentScrollY > 50) {
+            // Scrolling DOWN → hide navbar (slide it above viewport)
+            navbar.classList.add('nav-hidden');
+        } else {
+            // Scrolling UP → show navbar immediately
+            navbar.classList.remove('nav-hidden');
+        }
+
+        lastScrollY = currentScrollY;
+    }, { passive: true });
+})();

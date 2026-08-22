@@ -8,22 +8,30 @@
 <section id="overviewSection" class="dashboard-section">
     <h2 class="dashboard-section-header">Overview</h2>
     <div class="stats-grid">
-        <div class="stat-card" data-tooltip="Total number of devices you have added">
-            <div class="stat-number" id="totalAssets">-</div>
-            <div class="stat-label">My IoT Devices</div>
-        </div>
-        <div class="stat-card" data-tooltip="Devices that are currently working online">
-            <div class="stat-number" id="onlineDevices" style="color:var(--success)">-</div>
-            <div class="stat-label">Online Devices</div>
-        </div>
-        <div class="stat-card" data-tooltip="Devices that are currently offline or turned off">
-            <div class="stat-number" id="offlineDevices" style="color:var(--danger)">-</div>
-            <div class="stat-label">Offline Devices</div>
-        </div>
-        <div class="stat-card" data-tooltip="Total automatic actions currently set up">
-            <div class="stat-number" id="activeRules">-</div>
-            <div class="stat-label">My Rules</div>
-        </div>
+        <a href="{{ prefix }}/{{ request.session.username }}/assets" class="stat-card-link">
+            <div class="stat-card" data-tooltip="Total number of devices you have added">
+                <div class="stat-number" id="totalAssets">-</div>
+                <div class="stat-label">My IoT Devices</div>
+            </div>
+        </a>
+        <a href="{{ prefix }}/{{ request.session.username }}/assets" class="stat-card-link">
+            <div class="stat-card" data-tooltip="Devices that are currently working online">
+                <div class="stat-number" id="onlineDevices" style="color:var(--success)">-</div>
+                <div class="stat-label">Online Devices</div>
+            </div>
+        </a>
+        <a href="{{ prefix }}/{{ request.session.username }}/assets" class="stat-card-link">
+            <div class="stat-card" data-tooltip="Devices that are currently offline or turned off">
+                <div class="stat-number" id="offlineDevices" style="color:var(--danger)">-</div>
+                <div class="stat-label">Offline Devices</div>
+            </div>
+        </a>
+        <a href="{{ prefix }}/{{ request.session.username }}/rules" class="stat-card-link">
+            <div class="stat-card" data-tooltip="Total automatic actions currently set up">
+                <div class="stat-number" id="activeRules">-</div>
+                <div class="stat-label">My Rules</div>
+            </div>
+        </a>
     </div>
 </section>
 
@@ -43,11 +51,22 @@
     </div>
 </section>
 
-<!-- Timers Section (User Pinnable) -->
+<!-- Timers Section (User Pinnable, Grouped by Device) -->
 <section id="timersSection" class="dashboard-section">
     <h2 class="dashboard-section-header">Timers</h2>
-    <div id="timersContainer" class="widget-grid-4">
-        <div class="empty-placeholder">No timers pinned</div>
+    <div id="timersContainer">
+        <!-- Highlights sub-section -->
+        <div id="timerHighlightsSection" style="display:none;">
+            <div class="timer-hl-header">
+                <span class="timer-hl-title">Highlights</span>
+                <span class="timer-hl-subtitle">Your selected timers across all devices</span>
+            </div>
+            <div id="timerHighlightsGrid" class="widget-grid-4"></div>
+        </div>
+        <!-- Device groups rendered by JS below -->
+        <div id="timerDeviceGroups"></div>
+        <!-- Shown when no timers pinned at all -->
+        <div id="timerEmptyState" class="empty-placeholder" style="display:none;">No timers pinned. Go to Timers page to pin some!</div>
     </div>
 </section>
 
@@ -61,6 +80,6 @@
 {% endblock %}
 
 {% block scripts %}
-<link rel="stylesheet" href="{{ url_for('static', path='css/dashboard.css') }}">
-<script src="{{ url_for('static', path='js/dashboard.js') }}"></script>
+<link rel="stylesheet" href="{{ prefix }}/static/css/dashboard.css">
+<script src="{{ prefix }}/static/js/dashboard.js"></script>
 {% endblock %}

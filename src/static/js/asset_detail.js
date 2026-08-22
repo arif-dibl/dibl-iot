@@ -1,9 +1,12 @@
 let pinnedAttributes = [];
 const openGroups = new Set();
+const recentToggles = {};
 
 function shouldShowPin(key, itemKey) {
     if (key === 'RelayData') return false;
-    if (key && key.includes('RelayNode')) return false; 
+    if (key === 'ValveState') return false;
+    if (key === 'SystemData') return false;
+    if (key && key.includes('RelayNode')) return false;
     if (itemKey && itemKey.startsWith('r') && key === 'RelayData') return false;
     return true;
 }
@@ -12,13 +15,13 @@ async function loadDetail() {
     try {
         // 1. Fetch Preferences First
         try {
-            const prefsRes = await fetch('/api/user/preferences');
+            const prefsRes = await fetch(`${APP_PREFIX}/api/user/preferences`);
             const prefs = await prefsRes.json();
             pinnedAttributes = prefs.pinned || [];
         } catch (e) { console.error("Prefs error", e); }
 
         // 2. Fetch Asset
-        const res = await fetch(`/api/asset/${ASSET_ID}`);
+        const res = await fetch(`${APP_PREFIX}/api/asset/${ASSET_ID}`);
         const asset = await res.json();
 
         if (!asset || !asset.id) {
@@ -27,7 +30,6 @@ async function loadDetail() {
         }
 
         document.getElementById('assetName').textContent = asset.name;
-        document.getElementById('assetTypeBadge').textContent = asset.type;
 
         // Update Last Update Text
         if (asset.lastActivityTimestamp) {
@@ -42,18 +44,20 @@ async function loadDetail() {
         } else {
             // Define grouping rules in requested order
             const groupingRules = [
-                { name: "Switches", pattern: /^(relaydata|relay)/i, priority: 1 },
+                { name: "Switches", pattern: /^(relaydata|relay|valvestate)/i, priority: 1 },
                 { name: "Sensors", pattern: /^(envdata|moisturedata)/i, priority: 2 },
                 { name: "Timers", pattern: /^timer/i, priority: 3 },
                 { name: "Nutritions", pattern: /^npk/i, priority: 4 },
                 { name: "Rules", pattern: /^ruletargets/i, priority: 5 },
-                { name: "Device Info", pattern: /^(device|asset|id|status|type)/i, priority: 6 },
-                { name: "Configuration", pattern: /^(config|setting|mode)/i, priority: 7 }
+                { name: "System Data", pattern: /^systemdata/i, priority: 6 },
+                { name: "Device Info", pattern: /^(device|asset|id|status|type)/i, priority: 7 },
+                { name: "Configuration", pattern: /^(config|setting|mode)/i, priority: 8 }
             ];
 
             // Group attributes
             const grouped = {};
             for (const [key, val] of Object.entries(asset.attributes)) {
+                if (key === 'CustomNames') continue;
                 // Hide Thresholds
                 if (key.toLowerCase().includes('threshold')) continue;
 
@@ -72,7 +76,7 @@ async function loadDetail() {
             const customSort = (a, b) => {
                 const getSuffix = (str) => {
                     const match = str.match(/(\d+)$/);
-                    return match ? parseInt(match[0], 10) : -1; 
+                    return match ? parseInt(match[0], 10) : -1;
                 };
 
                 const suffixA = getSuffix(a);
@@ -106,7 +110,7 @@ async function loadDetail() {
                             <span id="icon-${groupId}" style="transition:transform 0.2s; transform: ${isOpen ? 'rotate(0deg)' : 'rotate(-90deg)'};">▼</span>
                         </div>
                         <div id="${groupId}" style="display:${isOpen ? 'block' : 'none'};">
-                            <div style="padding:1rem; display:grid; grid-template-columns: 1fr 2fr; gap:1rem;">
+                            <div class="attributes-grid">
                 `;
 
                 for (const key of sortedAttrKeys) {
@@ -133,7 +137,7 @@ async function loadDetail() {
                                 </div>
                              `;
                         }
-                    } else if (isBooleanLike(val)) {
+                    } else if (isBooleanLike(val) && key.toLowerCase() !== 'systemdata') {
                         const boolVal = toBool(val);
                         displayVal = `
                             <div style="display:flex; align-items:center; gap:10px;">
@@ -185,7 +189,7 @@ async function loadDetail() {
                                             <div style="font-size:0.85rem; color:#333; font-weight:600;">${val['Outputs'].replace(/OUT\s0?/g, '')}</div>
                                         </div>` : ''}
 
-                                         <div style="margin-top:0.75rem; text-align:center; font-size:0.8rem; color:var(--primary); cursor:pointer; font-weight:600;" onclick="location.href='/timers'">
+                                         <div style="margin-top:0.75rem; text-align:center; font-size:0.8rem; color:var(--primary); cursor:pointer; font-weight:600;" onclick="location.href='${APP_PREFIX}/timers'">
                                             Edit in Timers Page →
                                         </div>
                                     </div>
@@ -222,8 +226,10 @@ async function loadDetail() {
                                 const starColor = isPinned ? '#f1c40f' : '#ccc';
 
                                 let valueHtml;
-                                if (isBooleanLike(item.v)) {
-                                    const boolVal = toBool(item.v);
+                                if (isBooleanLike(item.v) && key.toLowerCase() !== 'systemdata') {
+                                    const nestedToggleKey = `${ASSET_ID}_${key}_${item.k}`;
+                                    const isRecent = recentToggles[nestedToggleKey] && (Date.now() - recentToggles[nestedToggleKey] < 5000);
+                                    const boolVal = isRecent ? recentToggles[`${nestedToggleKey}_val`] : toBool(item.v);
                                     valueHtml = `
                                     <div style="display:flex; align-items:center; gap:8px;">
                                         <label class="toggle-switch" style="transform:scale(0.8);">
@@ -255,7 +261,7 @@ async function loadDetail() {
                                     daysOrder.forEach(d => {
                                         const active = isEveryday || currentDays.includes(d);
                                         daysHtml += `
-                                        <div onclick="event.stopPropagation(); toggleDay('${key}', '${item.k}', '${d}')"
+                                        <div onclick="event.stopPropagation(); toggleDay(event, '${key}', '${item.k}', '${d}')"
                                             title="${d}"
                                             style="width:22px; height:22px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:0.65rem; font-weight:700; cursor:pointer; transition:all 0.2s;
                                             background:${active ? 'var(--primary)' : '#f0f0f0'}; 
@@ -268,17 +274,20 @@ async function loadDetail() {
                                     daysHtml += '</div>';
                                     valueHtml = daysHtml;
                                 } else if (item.k === 'Outputs') {
-                                    // Multi-output bubble selector for Relays (r1, r2, r3, r4)
-                                    const relayOptions = ['r1', 'r2', 'r3', 'r4'];
+                                    // Multi-output bubble selector
+                                    // Detect if this asset has ValveState or RelayData
+                                    const hasValve = asset.attributes?.ValveState !== undefined;
+                                    const outputOptions = hasValve ? ['valve'] : ['r1', 'r2', 'r3', 'r4'];
                                     const currentOutputs = (item.v || '').toLowerCase();
 
                                     let outputsHtml = '<div style="display:flex; gap:3px; flex-wrap:nowrap;">';
-                                    relayOptions.forEach(r => {
+                                    outputOptions.forEach(r => {
                                         const active = currentOutputs.includes(r);
-                                        const label = r.replace('r', ''); // Just "1", "2" etc.
+                                        const label = hasValve ? 'V' : r.replace('r', '');
+                                        const title = hasValve ? 'Valve' : `Switch ${label}`;
                                         outputsHtml += `
-                                        <div onclick="event.stopPropagation(); toggleTimerOutput('${key}', '${item.k}', '${r}')"
-                                            title="Switch ${label}"
+                                        <div onclick="event.stopPropagation(); toggleTimerOutput(event, '${key}', '${item.k}', '${r}')"
+                                            title="${title}"
                                             style="width:22px; height:22px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:0.65rem; font-weight:700; cursor:pointer; transition:all 0.2s;
                                             background:${active ? 'var(--primary)' : '#f0f0f0'}; 
                                             color:${active ? 'white' : '#999'}; 
@@ -290,7 +299,7 @@ async function loadDetail() {
                                     outputsHtml += '</div>';
                                     valueHtml = outputsHtml;
                                 } else {
-                                    valueHtml = `<div style="color:#333; word-break:break-word;">${item.v}</div>`;
+                                    valueHtml = `<div style="color:#333; word-break:break-word;">${formatSensorValue(item.v, item.k, key)}</div>`;
                                 }
 
                                 displayVal += `
@@ -312,8 +321,10 @@ async function loadDetail() {
                                     const starColor = isPinned ? '#f1c40f' : '#ccc';
 
                                     let valueHtml;
-                                    if (isBooleanLike(item.v)) {
-                                        const boolVal = toBool(item.v);
+                                    if (isBooleanLike(item.v) && key.toLowerCase() !== 'systemdata') {
+                                        const nestedToggleKey = `${ASSET_ID}_${key}_${item.k}`;
+                                        const isRecent = recentToggles[nestedToggleKey] && (Date.now() - recentToggles[nestedToggleKey] < 5000);
+                                        const boolVal = isRecent ? recentToggles[`${nestedToggleKey}_val`] : toBool(item.v);
                                         valueHtml = `
                                             <div style="display:flex; align-items:center; gap:6px;">
                                                 <label class="toggle-switch" style="transform:scale(0.7);">
@@ -324,7 +335,7 @@ async function loadDetail() {
                                             </div>
                                         `;
                                     } else {
-                                        valueHtml = `<div style="font-weight:600; color:#222; font-size:0.95rem;">${item.v}</div>`;
+                                        valueHtml = `<div style="font-weight:600; color:#222; font-size:0.95rem;">${formatSensorValue(item.v, item.k, key)}</div>`;
                                     }
 
                                     // Render Item
@@ -401,8 +412,10 @@ function toggleGroup(groupId) {
 }
 
 async function toggleAttribute(attrName, newValue) {
+    // Note: No event passed here usually, but if called from an event handler, 
+    // it's better to ensure we handle it if we ever add it.
     try {
-        const res = await fetch(`/api/asset/${ASSET_ID}/attribute/${attrName}`, {
+        const res = await fetch(`${APP_PREFIX}/api/asset/${ASSET_ID}/attribute/${attrName}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ value: newValue })
@@ -410,7 +423,7 @@ async function toggleAttribute(attrName, newValue) {
         const data = await res.json();
         if (data.status === 'success') {
             toast(`${attrName} turned ${newValue ? 'ON' : 'OFF'}`);
-            loadDetail();
+            // loadDetail(); // Prevent flash
         } else {
             toast(`Failed to update ${attrName}: ${data.message}`);
             loadDetail();
@@ -422,8 +435,9 @@ async function toggleAttribute(attrName, newValue) {
 }
 
 async function toggleNestedAttribute(attrName, nestedKey, newValue) {
+    // Note: No event passed here usually.
     try {
-        const res = await fetch(`/api/asset/${ASSET_ID}`);
+        const res = await fetch(`${APP_PREFIX}/api/asset/${ASSET_ID}`);
         const asset = await res.json();
 
         if (asset && asset.attributes && asset.attributes[attrName] !== undefined) {
@@ -448,7 +462,13 @@ async function toggleNestedAttribute(attrName, nestedKey, newValue) {
                     currentVal[nestedKey] = newValue;
                 }
 
-                const updateRes = await fetch(`/api/asset/${ASSET_ID}/attribute/${attrName}`, {
+                // Optimistic UI cooldown: prevent poll from reverting this toggle for 5s
+                const toggleKey = `${ASSET_ID}_${attrName}_${nestedKey}`;
+                recentToggles[toggleKey] = Date.now();
+                recentToggles[`${toggleKey}_val`] = newValue;
+                setTimeout(() => { delete recentToggles[toggleKey]; delete recentToggles[`${toggleKey}_val`]; }, 5000);
+
+                const updateRes = await fetch(`${APP_PREFIX}/api/asset/${ASSET_ID}/attribute/${attrName}`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ value: currentVal })
@@ -456,7 +476,7 @@ async function toggleNestedAttribute(attrName, nestedKey, newValue) {
                 const updateData = await updateRes.json();
                 if (updateData.status === 'success') {
                     toast(`${nestedKey} turned ${newValue ? 'ON' : 'OFF'}`);
-                    loadDetail();
+                    // loadDetail();
                 } else {
                     toast(`Failed to update ${nestedKey}: ${updateData.message || 'Unknown error'}`);
                     loadDetail();
@@ -477,7 +497,7 @@ async function toggleNestedAttribute(attrName, nestedKey, newValue) {
 async function updateNestedValue(attrName, nestedKey, newValue) {
     // Timer OnHour, OnMinute
     try {
-        const res = await fetch(`/api/asset/${ASSET_ID}`);
+        const res = await fetch(`${APP_PREFIX}/api/asset/${ASSET_ID}`);
         const asset = await res.json();
 
         if (asset && asset.attributes && asset.attributes[attrName] !== undefined) {
@@ -496,7 +516,13 @@ async function updateNestedValue(attrName, nestedKey, newValue) {
             if (typeof currentVal === 'object' && currentVal !== null) {
                 currentVal[nestedKey] = String(newValue);
 
-                const updateRes = await fetch(`/api/asset/${ASSET_ID}/attribute/${attrName}`, {
+                // Update UI Trigger text in Asset Detail
+                const trigger = document.querySelector(`[onclick*="openWheelPicker(event, '${attrName}', '${nestedKey}'"]`);
+                if (trigger) {
+                    trigger.textContent = String(newValue).padStart(2, '0');
+                }
+
+                const updateRes = await fetch(`${APP_PREFIX}/api/asset/${ASSET_ID}/attribute/${attrName}`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ value: currentVal })
@@ -521,9 +547,18 @@ async function updateNestedValue(attrName, nestedKey, newValue) {
     }
 }
 
-async function toggleDay(attrName, nestedKey, day) {
+async function toggleDay(event, attrName, nestedKey, day) {
+    if (event) event.stopPropagation();
+    const el = event.currentTarget;
+    const isActive = el.style.background === 'var(--primary)';
+
+    // Optimistic UI update
+    el.style.background = isActive ? '#f0f0f0' : 'var(--primary)';
+    el.style.color = isActive ? '#999' : 'white';
+    el.style.border = `1px solid ${isActive ? '#ddd' : 'var(--primary)'}`;
+
     try {
-        const res = await fetch(`/api/asset/${ASSET_ID}`);
+        const res = await fetch(`${APP_PREFIX}/api/asset/${ASSET_ID}`);
         const asset = await res.json();
 
         if (asset && asset.attributes && asset.attributes[attrName] !== undefined) {
@@ -559,7 +594,7 @@ async function toggleDay(attrName, nestedKey, day) {
 
             currentObj[nestedKey] = newValue;
 
-            const updateRes = await fetch(`/api/asset/${ASSET_ID}/attribute/${attrName}`, {
+            const updateRes = await fetch(`${APP_PREFIX}/api/asset/${ASSET_ID}/attribute/${attrName}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ value: currentObj })
@@ -567,15 +602,24 @@ async function toggleDay(attrName, nestedKey, day) {
 
             if ((await updateRes.json()).status === 'success') {
                 toast(`Schedule updated: ${newValue}`);
-                loadDetail();
+                // loadDetail();
             }
         }
     } catch (e) { console.error(e); }
 }
 
-async function toggleTimerOutput(attrName, nestedKey, relay) {
+async function toggleTimerOutput(event, attrName, nestedKey, relay) {
+    if (event) event.stopPropagation();
+    const el = event.currentTarget;
+    const isActive = el.style.background === 'var(--primary)';
+
+    // Optimistic UI update
+    el.style.background = isActive ? '#f0f0f0' : 'var(--primary)';
+    el.style.color = isActive ? '#999' : 'white';
+    el.style.border = `1px solid ${isActive ? '#ddd' : 'var(--primary)'}`;
+
     try {
-        const res = await fetch(`/api/asset/${ASSET_ID}`);
+        const res = await fetch(`${APP_PREFIX}/api/asset/${ASSET_ID}`);
         const asset = await res.json();
 
         if (asset && asset.attributes && asset.attributes[attrName] !== undefined) {
@@ -624,7 +668,7 @@ async function toggleTimerOutput(attrName, nestedKey, relay) {
             let newValue = mapRToOut(sorted).join(',');
             currentObj[nestedKey] = newValue;
 
-            const updateRes = await fetch(`/api/asset/${ASSET_ID}/attribute/${attrName}`, {
+            const updateRes = await fetch(`${APP_PREFIX}/api/asset/${ASSET_ID}/attribute/${attrName}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ value: currentObj })
@@ -632,7 +676,7 @@ async function toggleTimerOutput(attrName, nestedKey, relay) {
 
             if ((await updateRes.json()).status === 'success') {
                 toast(`Outputs updated: ${newValue || 'NONE'}`);
-                loadDetail();
+                // loadDetail();
             }
         }
     } catch (e) {
@@ -670,7 +714,7 @@ async function togglePin(attrName, key) {
             }
         }
 
-        const res = await fetch('/api/user/preferences/pin', {
+        const res = await fetch(`${APP_PREFIX}/api/user/preferences/pin`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
@@ -716,7 +760,7 @@ function openWheelPicker(e, attrName, nestedKey, currentVal, maxVal) {
     overlay.style.display = 'block';
 
     const itemHeight = 50;
-    const middleOffset = (maxVal + 1) * itemHeight; 
+    const middleOffset = (maxVal + 1) * itemHeight;
     // Centering logic: ScrollTop = (index * height)
     const targetScroll = middleOffset + (currentVal * itemHeight);
     list.scrollTop = targetScroll;
@@ -770,11 +814,38 @@ function closeWheelPicker() {
 }
 
 // ID Modal
-function openIdModal() { document.getElementById('showIdModal').classList.add('show'); }
+function openIdModal() { 
+    // Update Title with name
+    const assetName = document.getElementById('assetName').textContent;
+    const titleEl = document.getElementById('showIdTitle');
+    if (titleEl) {
+        titleEl.textContent = `${assetName} ID`;
+    }
+
+    // Generate QR Code
+    const qrContainer = document.getElementById('qrCodeContainer');
+    if (qrContainer) {
+        qrContainer.innerHTML = ''; // Clear previous QR code if any
+        new QRCode(qrContainer, {
+            text: ASSET_ID,
+            width: 150,
+            height: 150,
+            colorDark: "#000000",
+            colorLight: "#ffffff",
+            correctLevel: QRCode.CorrectLevel.H
+        });
+    }
+
+    document.getElementById('showIdModal').classList.add('show'); 
+}
 function closeIdModal() { document.getElementById('showIdModal').classList.remove('show'); }
 function copyIdToClipboard() {
     // Use global ASSET_ID
-    navigator.clipboard.writeText(ASSET_ID).then(() => toast('ID copied'));
+    if (navigator.clipboard) {
+        navigator.clipboard.writeText(ASSET_ID).then(() => toast('ID copied'));
+    } else {
+        fallbackCopy(ASSET_ID);
+    }
 }
 
 async function renamePin(attrName, key) {
@@ -785,7 +856,7 @@ async function renamePin(attrName, key) {
         const payload = { assetId: ASSET_ID, attributeName: attrName, displayName: newName };
         if (key) payload.key = key;
 
-        const res = await fetch('/api/user/preferences/pin/rename', {
+        const res = await fetch(`${APP_PREFIX}/api/user/preferences/pin/rename`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
@@ -803,7 +874,8 @@ async function renamePin(attrName, key) {
 }
 
 // Init
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
+    await ensureFriendlyNames();
     loadDetail();
     // Poll every 3 seconds
     setInterval(loadDetail, 3000);

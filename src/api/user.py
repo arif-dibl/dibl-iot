@@ -6,7 +6,7 @@ from core.auth import get_valid_token
 router = APIRouter(prefix="/api/user", tags=["user"])
 
 @router.get("/profile")
-async def get_user_profile(request: Request):
+async def get_user_profile(username: str, request: Request):
     realm = request.session.get("realm", DEFAULT_REALM)
     access_token = get_valid_token(request)
     if not access_token:
@@ -24,7 +24,7 @@ async def get_user_profile(request: Request):
         return {"error": str(e)}
 
 @router.put("/profile")
-async def update_user_profile(request: Request):
+async def update_user_profile(username: str, request: Request):
     realm = request.session.get("realm", DEFAULT_REALM)
     access_token = get_valid_token(request)
     if not access_token:
@@ -46,7 +46,7 @@ async def update_user_profile(request: Request):
         return {"error": str(e)}
 
 @router.put("/change-password")
-async def change_user_password(request: Request):
+async def change_user_password(username: str, request: Request):
     realm = request.session.get("realm", DEFAULT_REALM)
     username = request.session.get("username")
     access_token = get_valid_token(request)
@@ -86,11 +86,8 @@ async def change_user_password(request: Request):
         return {"error": str(e)}
 
 @router.get("/asset-partners")
-async def get_asset_partners(request: Request):
+async def get_asset_partners(username: str, request: Request):
     from core.auth import get_admin_token
-    from core.config import IGNORED_USERS_FILE
-    import json
-    import os
     realm = request.session.get("realm", DEFAULT_REALM)
     user_id = request.session.get("user_id")
     access_token = get_valid_token(request)
@@ -154,36 +151,12 @@ async def get_asset_partners(request: Request):
                     user_name_cache[pid] = "Unknown"
 
         # 5. Build Response
-        # Load ignored patterns
-        ignored_prefixes = []
-        ignored_usernames = []
-        if os.path.exists(IGNORED_USERS_FILE):
-            try:
-                with open(IGNORED_USERS_FILE, 'r') as f:
-                    data = json.load(f)
-                    ignored_prefixes = data.get("ignored_prefixes", [])
-                    ignored_usernames = data.get("ignored_usernames", [])
-            except: pass
-
         result = []
         for aid, user_ids in partners_map.items():
             valid_names = []
             for uid in user_ids:
                 name = user_name_cache.get(uid, "Unknown")
-                
-                # Check Ignore Filters
-                is_ignored = False
                 if name != "Unknown":
-                    # Check exact username match
-                    if name in ignored_usernames: is_ignored = True
-                    
-                    # Check prefixes
-                    for prefix in ignored_prefixes:
-                        if name.startswith(prefix):
-                            is_ignored = True
-                            break
-                            
-                if not is_ignored:
                     valid_names.append(name)
             
             if valid_names:

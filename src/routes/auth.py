@@ -3,7 +3,7 @@ from fastapi import APIRouter, Request, Form
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from core.config import DEFAULT_REALM, KEYCLOAK_URL, OR_HOSTNAME, OR_ADMIN_PASSWORD, APP_PREFIX
-from core.auth import get_admin_token, assign_roles_to_user, perform_auto_login_logic
+from core.auth import get_keycloak_admin_token, assign_roles_to_user, perform_auto_login_logic
 
 router = APIRouter(tags=["auth"])
 templates = Jinja2Templates(directory="templates")
@@ -26,7 +26,7 @@ async def login_get(request: Request):
 @router.post("/login", response_class=HTMLResponse)
 async def login_post(request: Request, email: str = Form(...), password: str = Form(...)):
     realm = DEFAULT_REALM
-    admin_token = get_admin_token(realm)
+    admin_token = get_keycloak_admin_token(realm)
     
     if not admin_token:
         return templates.TemplateResponse("login.html", {"request": request, "error": "System error. Please try again later.", "prefix": APP_PREFIX})
@@ -55,7 +55,7 @@ async def signup_post(request: Request, username: str = Form(...), email: str = 
     if terms == "on":
         print(f"User {username} accepted Terms and Conditions")
         
-    admin_token = get_admin_token(realm)
+    admin_token = get_keycloak_admin_token(realm)
     if not admin_token:
         return templates.TemplateResponse("signup.html", {"request": request, "error": "Could not connect to auth server", "prefix": APP_PREFIX})
 
@@ -104,7 +104,7 @@ async def forgot_password_get(request: Request):
 @router.post("/forgot-password", response_class=HTMLResponse)
 async def forgot_password_post(request: Request, email: str = Form(...)):
     realm = DEFAULT_REALM
-    admin_token = get_admin_token(realm)
+    admin_token = get_keycloak_admin_token(realm)
     
     if not admin_token:
         return templates.TemplateResponse("forgot_password.html", {"request": request, "error": "Could not connect to auth server", "prefix": APP_PREFIX})
@@ -130,7 +130,7 @@ async def verify_email_post(request: Request, email: str = Form(...), otp: str =
     from core.otp import verify_otp
     if verify_otp(email, otp, "verify"):
         realm = DEFAULT_REALM
-        admin_token = get_admin_token(realm)
+        admin_token = get_keycloak_admin_token(realm)
         from core.auth import get_user_id_by_email
         user_id = get_user_id_by_email(realm, email, admin_token)
         if user_id and admin_token:
@@ -149,7 +149,7 @@ async def reset_password_post(request: Request, email: str = Form(...), otp: str
     from core.otp import verify_otp
     if verify_otp(email, otp, "reset"):
         realm = DEFAULT_REALM
-        admin_token = get_admin_token(realm)
+        admin_token = get_keycloak_admin_token(realm)
         from core.auth import get_user_id_by_email
         user_id = get_user_id_by_email(realm, email, admin_token)
         if user_id and admin_token:

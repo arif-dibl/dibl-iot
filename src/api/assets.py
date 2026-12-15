@@ -1,9 +1,11 @@
 import requests
 import json
 import base64
+import re
 import threading
 import time
 from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 from core.config import OR_MANAGER_URL, DEFAULT_REALM
 from core.auth import get_valid_token, get_admin_token
 from core.utils import load_preferences, save_preferences
@@ -398,7 +400,7 @@ async def link_user_asset_api(username: str, request: Request, payload: dict):
                 try:
                     asset_headers = {"Authorization": f"Bearer {_admin_token}"}
                     asset_res = requests.get(
-                        f"{OR_MANAGER_URL}/api/{_realm}/asset/{_asset_id}",
+                        f"{OR_MANAGER_URL}/api/master/asset/{_asset_id}",
                         headers=asset_headers
                     )
                     if asset_res.status_code == 200:
@@ -422,12 +424,24 @@ async def update_user_asset_api(username: str, request: Request, asset_id: str, 
     realm = request.session.get("realm", DEFAULT_REALM)
     access_token = get_valid_token(request)
     if not access_token: return {"status": "error", "message": "Unauthorized"}
+
+    new_name = str(payload.get("name") or "").strip()
+    if not new_name:
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Device name cannot be empty"})
+    if re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", new_name):
+        print(f"[RENAME BLOCKED] user={username} asset={asset_id} rejected_email={new_name!r} ua={request.headers.get('user-agent', '')[:120]}")
+        return JSONResponse(status_code=400, content={"status": "error", "message": "Device name cannot be an email address"})
+
     headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
     try:
         get_res = requests.get(f"{OR_MANAGER_URL}/api/{realm}/asset/{asset_id}", headers=headers)
         if get_res.status_code != 200: return {"status": "error", "message": "Fetch failed"}
         asset_data = get_res.json()
-        if payload.get("name"): asset_data["name"] = payload.get("name")
+        old_name = asset_data.get("name", "")
+        if new_name == old_name:
+            return {"status": "success"}
+        asset_data["name"] = new_name
+        print(f"[RENAME] user={username} asset={asset_id} old={old_name!r} new={new_name!r} ua={request.headers.get('user-agent', '')[:120]}")
         put_res = requests.put(f"{OR_MANAGER_URL}/api/{realm}/asset/{asset_id}", json=asset_data, headers=headers, verify=False)
         return {"status": "success"} if put_res.status_code in [200, 204] else {"status": "error", "message": "Update failed"}
     except Exception as e:

@@ -237,7 +237,7 @@ services:
   postgresql:
     image: openremote/postgresql:${POSTGRESQL_VERSION:-latest}
     restart: always
-    shm_size: 128mb
+    shm_size: 512mb
     volumes:
       - postgresql-data:/var/lib/postgresql/data
       - manager-data:/storage
@@ -248,7 +248,7 @@ services:
       retries: 5
 
   keycloak:
-    image: openremote/keycloak:${KEYCLOAK_VERSION:-latest}
+    image: openremote/keycloak:${KEYCLOAK_VERSION:-26.8.2.1} # Working version
     restart: always
     depends_on:
       postgresql:
@@ -297,7 +297,10 @@ services:
       OR_SSL_PORT: ${OR_SSL_PORT:--1}
       OR_DEV_MODE: ${OR_DEV_MODE:-false}
       OR_METRICS_ENABLED: ${OR_METRICS_ENABLED:-true}
+      OR_DATA_POINTS_MAX_AGE_WEEKS: 26
       OR_DATA_POINTS_MAX_AGE_DAYS: 180
+      OR_DATA_POINTS_QUERY_LIMIT: 500000
+      OR_DATA_POINTS_EXPORT_LIMIT: 10000000
       OR_KEYCLOAK_HOST: keycloak
       OR_KEYCLOAK_PORT: 8080
 
@@ -356,7 +359,7 @@ services:
       OR_ADMIN_PASSWORD: ${OR_ADMIN_PASSWORD:?Admin password required}
       HAWKBIT_URL: http://hawkbit:8080/ota
       HAWKBIT_USER: admin
-      HAWKBIT_PASSWORD: "admin"
+      HAWKBIT_PASSWORD: ${HAWKBIT_PASSWORD:?Hawkbit password required}
       SMTP_HOST: smtp.gmail.com
       SMTP_PORT: 587
       SMTP_USER: dibliot843@gmail.com
@@ -423,6 +426,17 @@ services:
       SPRING_SERVLET_MULTIPART_MAX_FILE_SIZE: 256MB
       SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE: 256MB
       HAWKBIT_SERVER_SECURITY_DOS_MAXARTIFACTSIZE: 268435456
+      # HawkBit 1.0+ (TenantAwareUserProperties - used by openremote/hawkbit-update-server:latest)
+      HAWKBIT_SECURITY_USER_ADMIN_TENANT: DEFAULT
+      HAWKBIT_SECURITY_USER_ADMIN_PASSWORD: "{noop}${HAWKBIT_PASSWORD:?Hawkbit password required}"
+      HAWKBIT_SECURITY_USER_ADMIN_ROLES: TENANT_ADMIN
+      # Legacy HawkBit 0.3/0.4 fallback
+      HAWKBIT_SERVER_IM_USERS_0_USERNAME: admin
+      HAWKBIT_SERVER_IM_USERS_0_PASSWORD: "{noop}${HAWKBIT_PASSWORD:?Hawkbit password required}"
+      HAWKBIT_SERVER_IM_USERS_0_FIRSTNAME: Admin
+      HAWKBIT_SERVER_IM_USERS_0_LASTNAME: User
+      HAWKBIT_SERVER_IM_USERS_0_EMAIL: admin@hawkbit.local
+      HAWKBIT_SERVER_IM_USERS_0_PERMISSIONS: ALL
 
   # HawkBit Simple UI (web management dashboard)
   hawkbit-simple-ui:

@@ -3,32 +3,12 @@ import json
 import base64
 import re
 import time
-from fastapi import Request, HTTPException, status, Depends
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
-import secrets
+from fastapi import Request
 from fastapi.responses import RedirectResponse
-import time
 
 class NotAuthenticatedException(Exception):
     def __init__(self, redirect_url: str):
         self.redirect_url = redirect_url
-
-security = HTTPBasic()
-
-def auth_test_api(credentials: HTTPBasicCredentials = Depends(security)):
-    """
-    Basic Auth dependency strictly for the Test API page.
-    Validates against hardcoded specific user/password (arif / 12345).
-    """
-    correct_username = secrets.compare_digest(credentials.username.encode("utf8"), b"arif")
-    correct_password = secrets.compare_digest(credentials.password.encode("utf8"), b"12345")
-    if not (correct_username and correct_password):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect username or password",
-            headers={"WWW-Authenticate": "Basic"},
-        )
-    return credentials.username
 
 async def verify_username_match(username: str, request: Request):
     """
@@ -61,7 +41,7 @@ from core.config import (
 )
 
 def get_admin_token(realm):
-    """Fetches the admin token from the Master realm."""
+    """Fetches an OpenRemote Manager admin token from the Master realm."""
     url = f"{KEYCLOAK_URL}/realms/master/protocol/openid-connect/token"
     data = {
         "grant_type": "password",
@@ -76,6 +56,24 @@ def get_admin_token(realm):
         return resp.json().get("access_token")
     except Exception as e:
         print(f"[TOKEN] Admin token error: {e}")
+        return None
+
+def get_keycloak_admin_token(realm=None):
+    """Fetches a Keycloak Admin REST API token via admin-cli (carries kc-admin-api scope for Keycloak 26.8.2+)."""
+    url = f"{KEYCLOAK_URL}/realms/master/protocol/openid-connect/token"
+    data = {
+        "grant_type": "password",
+        "client_id": "admin-cli",
+        "username": "admin",
+        "password": OR_ADMIN_PASSWORD
+    }
+    headers = {"Host": OR_HOSTNAME}
+    try:
+        resp = requests.post(url, data=data, headers=headers, verify=False, timeout=10)
+        resp.raise_for_status()
+        return resp.json().get("access_token")
+    except Exception as e:
+        print(f"[TOKEN] Keycloak admin token error: {e}")
         return None
 
 def assign_roles_to_user(realm, user_id, admin_token):
@@ -291,7 +289,7 @@ def perform_auto_login_logic(request: Request, realm: str, username: str, passwo
                 err_desc = ""
 
             if "not fully set up" in err_desc:
-                admin_token = get_admin_token(realm)
+                admin_token = get_keycloak_admin_token(realm)
                 user_id = get_user_id_by_username(realm, username, admin_token) if admin_token else None
                 if admin_token and user_id:
                     admin_headers = {
@@ -325,7 +323,7 @@ def perform_auto_login_logic(request: Request, realm: str, username: str, passwo
 
             user_id = _extract_sub_from_jwt(access_token)
             if not user_id:
-                admin_token = get_admin_token(realm)
+                admin_token = get_keycloak_admin_token(realm)
                 if admin_token:
                     user_id = get_user_id_by_username(realm, username, admin_token)
             request.session["user_id"] = user_id

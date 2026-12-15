@@ -82,8 +82,11 @@ async function loadDetail() {
                 if (key.toLowerCase().includes('threshold')) continue;
 
                 let val = rawVal;
-                if (typeof val === 'string' && (val.startsWith('{') || val.startsWith('['))) {
-                    try { val = JSON.parse(val); } catch (e) {}
+                if (typeof val === 'string') {
+                    const trimmedVal = val.trim();
+                    if (trimmedVal.startsWith('{') || trimmedVal.startsWith('[')) {
+                        try { val = JSON.parse(trimmedVal); } catch (e) {}
+                    }
                 }
 
                 const rule = groupingRules.find(r => r.pattern.test(key));
@@ -450,6 +453,70 @@ async function loadDetail() {
                                 `;
                             });
                             displayVal += '</div>';
+                        } else if (key === 'SystemData') {
+                            const sysLabelFallbacks = {
+                                name: 'Device Name',
+                                heartbeat: 'Heartbeat',
+                                networkstrength: 'Network Strength',
+                                uptime: 'Uptime',
+                                wifissid: 'Wi-Fi SSID',
+                                firmwareversion: 'Firmware Version',
+                                firmware: 'Firmware',
+                                devicetype: 'Device Type',
+                                ip: 'IP Address',
+                                ipaddress: 'IP Address',
+                                mac: 'MAC Address',
+                                macaddress: 'MAC Address',
+                                rssi: 'Signal Strength'
+                            };
+                            const sysOrder = [
+                                'name', 'uptime', 'networkstrength', 'heartbeat',
+                                'wifissid', 'ip', 'ipaddress', 'mac', 'macaddress',
+                                'firmwareversion', 'firmware', 'devicetype'
+                            ];
+                            const formatSysLabel = (k) => {
+                                const mapped = resolveItemLabel(key, k);
+                                if (mapped && mapped !== k) return mapped;
+                                const lower = k.toLowerCase();
+                                if (sysLabelFallbacks[lower]) return sysLabelFallbacks[lower];
+                                return k
+                                    .replace(/([a-z])([A-Z])/g, '$1 $2')
+                                    .replace(/[_-]+/g, ' ')
+                                    .replace(/\b\w/g, c => c.toUpperCase());
+                            };
+                            const formatSysVal = (v) => {
+                                if (isUnrecognizedOrPlaceholder(v)) return '--';
+                                if (typeof v === 'object' && v !== null) {
+                                    try { return JSON.stringify(v); } catch (e) { return '--'; }
+                                }
+                                return String(v).trim();
+                            };
+                            const sysKeys = Object.keys(val)
+                                .filter(k => k.toLowerCase() !== 'timestamp')
+                                .sort((a, b) => {
+                                    const ia = sysOrder.indexOf(a.toLowerCase());
+                                    const ib = sysOrder.indexOf(b.toLowerCase());
+                                    if (ia !== -1 && ib !== -1) return ia - ib;
+                                    if (ia !== -1) return -1;
+                                    if (ib !== -1) return 1;
+                                    return customSort(a, b);
+                                });
+                            if (sysKeys.length === 0) {
+                                displayVal = '<div style="color:#999; font-style:italic;">No system data available</div>';
+                            } else {
+                                displayVal = '<div style="display:flex; flex-direction:column;">';
+                                sysKeys.forEach((sysKey, idx) => {
+                                    const label = formatSysLabel(sysKey);
+                                    const textVal = formatSysVal(val[sysKey]);
+                                    displayVal += `
+                                        <div style="display:flex; justify-content:space-between; align-items:center; gap:1rem; padding:0.55rem 0.25rem; ${idx < sysKeys.length - 1 ? 'border-bottom:1px solid #eef0f2;' : ''}">
+                                            <span style="font-size:0.85rem; color:var(--text-muted, #666); font-weight:500;">${escapeHtml(label)}</span>
+                                            <span style="font-size:0.95rem; font-weight:600; color:#222; text-align:right; word-break:break-word;">${escapeHtml(textVal)}</span>
+                                        </div>
+                                    `;
+                                });
+                                displayVal += '</div>';
+                            }
                         } else {
                             // Standard Grouping Logic for other JSON attributes
                             const keys = Object.keys(val).sort(customSort);

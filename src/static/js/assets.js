@@ -30,7 +30,7 @@ async function loadAssets() {
     <!-- Row 1: Name and Edit -->
     <div style="display:flex; justify-content:space-between; align-items:center;">
         <div style="font-weight:700; font-size:1.2rem; color:var(--text-dark);">${a.name}</div>
-        <button class="btn-ghost btn-sm" onclick="event.stopPropagation(); openEditModal('${a.id}', '${a.name}')"
+        <button class="btn-ghost btn-sm" onclick="event.stopPropagation(); openEditModal('${a.id}', '${a.name.replace(/'/g, "\\'")}')"
             style="padding:2px 8px; font-size:0.8rem;">
             Edit Name
         </button>
@@ -118,9 +118,12 @@ function stopQRScanner() {
 }
 
 // Edit Asset Modal
+let editingOriginalName = '';
 function openEditModal(id, name) {
+    editingOriginalName = name || '';
     document.getElementById('editAssetId').value = id;
-    document.getElementById('editAssetName').value = name;
+    const nameInput = document.getElementById('editAssetName');
+    nameInput.value = name || '';
     document.getElementById('editAssetModal').classList.add('show');
 }
 function closeEditModal() {
@@ -169,9 +172,16 @@ function copyIdToClipboard() {
 
 async function updateAssetName() {
     const id = document.getElementById('editAssetId').value;
-    const newName = document.getElementById('editAssetName').value;
+    const newName = (document.getElementById('editAssetName').value || '').trim();
 
     if (!newName) return toast("Name cannot be empty");
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newName)) {
+        return toast("Device name cannot be an email address");
+    }
+    if (newName === editingOriginalName.trim()) {
+        closeEditModal();
+        return;
+    }
 
     try {
         const res = await fetch(`${APP_PREFIX}/api/user/assets/${id}`, {

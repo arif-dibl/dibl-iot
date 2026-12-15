@@ -195,8 +195,18 @@ function escapeHtml(str) {
  */
 function getSensorUnit(key, attributeName) {
     if (!key) return '';
-    const k = key.replace(/[0-9]/g, '').toLowerCase();
     const attr = (attributeName || '').toLowerCase();
+    const lowerKey = key.toLowerCase();
+    const metadataKeys = new Set([
+        'timestamp', 'time', 'uptime', 'type', 'title',
+        'heartbeat', 'mac', 'macaddress', 'ip', 'ipaddress',
+        'rssi', 'networkstrength', 'name', 'wifissid',
+        'firmware', 'firmwareversion', 'devicetype'
+    ]);
+    if (attr === 'systemdata' || metadataKeys.has(lowerKey) || lowerKey.startsWith('timer')) {
+        return '';
+    }
+    const k = key.replace(/[0-9]/g, '').toLowerCase();
 
     if (attr === 'envdata') {
         if (k === 't' || k === 'temp' || k === 'temperature') return '°C';
@@ -267,17 +277,18 @@ function formatSensorValue(value, key, attributeName) {
     if (isUnrecognizedOrPlaceholder(value)) return '--';
 
     const unit = getSensorUnit(key, attributeName);
+    const isPh = !!key && /^ph/i.test(key);
     const num = Number(value);
     if (!isNaN(num) && String(value).trim() !== '') {
         return unit ? `${value} ${unit}` : String(value);
     }
 
-    // If a sensor reading with a unit is not numeric or is unrecognized, return '--'
-    if (unit || isNaN(num)) {
+    // Only numeric sensor readings (keys with units or pH) should collapse non-numeric text to '--'
+    if (unit || isPh) {
         return '--';
     }
 
-    return String(value);
+    return String(value).trim();
 }
 
 function isBooleanLike(val) {

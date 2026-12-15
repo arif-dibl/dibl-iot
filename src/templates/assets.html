@@ -39,7 +39,10 @@
         <div class="form-group">
             <label>IoT Device ID</label>
             <div style="display:flex; gap:0.5rem; align-items:center;">
-                <input type="text" id="linkAssetId" placeholder="e.g. 5r3353..." style="flex:1;">
+                <input type="text" id="linkAssetId" name="iot_device_id_lookup" placeholder="e.g. 5r3353..."
+                    autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+                    data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other"
+                    style="flex:1;">
                 <button type="button" class="btn-ghost" onclick="toggleQRScanner()"
                     style="padding:0.7rem; display:flex; align-items:center; justify-content:center; border: 1px solid var(--border);"
                     title="Scan QR Code">
@@ -67,7 +70,9 @@
         <input type="hidden" id="editAssetId">
         <div class="form-group">
             <label>Asset Name</label>
-            <input type="text" id="editAssetName" placeholder="Enter new name">
+            <input type="text" id="editAssetName" name="iot_device_display_label" placeholder="Enter new name"
+                autocomplete="off" autocorrect="off" spellcheck="false"
+                data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other">
         </div>
         <div style="display:flex; justify-content:flex-end; gap:1rem; margin-top:2rem;">
             <button class="btn-ghost btn-sm" onclick="closeEditModal()">Cancel</button>
